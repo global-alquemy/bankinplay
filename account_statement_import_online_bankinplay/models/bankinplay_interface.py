@@ -366,7 +366,7 @@ class BankinPlayInterface(models.AbstractModel):
             "provider_id": provider_id.id
         }
 
-        log_entry = self.env['bankinplay.log'].sudo().create({
+        log_entry = self._bankinplay_log_request({
             'operation_type': 'request',
             'request_data': json.dumps(params),
             'status': 'pending',
@@ -398,7 +398,7 @@ class BankinPlayInterface(models.AbstractModel):
             "provider_id": provider_id.id
         }
 
-        log_entry = self.env['bankinplay.log'].sudo().create({
+        log_entry = self._bankinplay_log_request({
             'operation_type': 'request',
             'request_data': json.dumps(params),
             'status': 'pending',
@@ -436,7 +436,7 @@ class BankinPlayInterface(models.AbstractModel):
             "provider_id": provider_id.id
         }
 
-        log_entry = self.env['bankinplay.log'].sudo().create({
+        log_entry = self._bankinplay_log_request({
             'operation_type': 'request',
             'request_data': json.dumps(params),
             'status': 'pending',
@@ -447,11 +447,41 @@ class BankinPlayInterface(models.AbstractModel):
             'triggered_event': 'lectura_tarjeta'
         })
 
+    def _bankinplay_log_request(self, vals):
+        """Guarda una petición de lectura en su propia transacción.
+
+        BankInPlay puede responder por webhook antes de que termine la
+        transacción que hizo la petición (una descarga de varios bloques o
+        diarios tarda). Si el registro aún no estuviera confirmado, el webhook
+        no encontraría la petición y esa respuesta se perdería.
+        """
+        with self.env.registry.cursor() as cr:
+            log_id = self.env(cr=cr)['bankinplay.log'].sudo().create(vals).id
+        return self.env['bankinplay.log'].sudo().browse(log_id)
+
     def manage_lectura_callback(self, transactions, event_data):
-        """Manage the callback for intraday transactions."""
+        """Manage the callback for intraday transactions.
+
+        Devuelve True si se importa o un texto con el motivo si no.
+        """
         provider_id = self.env["online.bank.statement.provider"].browse(
             event_data.get("provider_id")
-        )
+        ).exists()
+
+        # Un diario sin cuenta (o tarjeta sin número) no puede recibir
+        # movimientos: su petición salió sin filtro y BankInPlay ha mandado los
+        # de todas las cuentas. Puede llegar la respuesta de una petición hecha
+        # antes de bloquear la descarga en esos diarios.
+        if not provider_id or not (
+                provider_id.bankinplay_card_number if provider_id.bankinplay_is_card
+                else provider_id.account_number):
+            reason = (
+                "Movimientos no importados: el diario %s no tiene cuenta "
+                "bancaria (o número de tarjeta), así que la petición no filtraba "
+                "por cuenta." % (provider_id.journal_id.display_name or
+                                 event_data.get("provider_id")))
+            _logger.warning("BankInPlay: %s", reason)
+            return reason
 
         lines = []
         lines.extend(transactions)
@@ -469,32 +499,33 @@ class BankinPlayInterface(models.AbstractModel):
         statement_date_until = datetime.strptime(
             event_data.get("date_until"), "%Y/%m/%d")
 
-        provider_id._create_or_update_statement(
-            (new_transactions, {}), statement_date_since, statement_date_until
-        )
+        # La petición puede cubrir varios días (se pide por bloques): un
+        # extracto por periodo, como si se hubiera pedido periodo a periodo.
+        # Cada periodo filtra sus líneas y las modifica, por eso va con copias.
+        period_since = provider_id._get_statement_date_since(statement_date_since)
+        while period_since < statement_date_until:
+            period_until = period_since + provider_id._get_statement_date_step()
+            provider_id._create_or_update_statement(
+                ([dict(line) for line in new_transactions], {}),
+                period_since, period_until)
+            period_since = period_until
 
         return True
 
     def manage_lectura_cierre_callback(self, data, event_data):
         """Manage the callback for intraday transactions."""
         transactions = self._get_transactions_from_data(data, event_data)
-        self.manage_lectura_callback(transactions, event_data)
-
-        return True
+        return self.manage_lectura_callback(transactions, event_data)
 
     def manage_lectura_intradia_callback(self, data, event_data):
         """Manage the callback for intraday transactions."""
         transactions = self._get_transactions_from_data(data, event_data)
-        self.manage_lectura_callback(transactions, event_data)
-
-        return True
+        return self.manage_lectura_callback(transactions, event_data)
 
     def manage_lectura_tarjeta_callback(self, data, event_data):
         """Manage the callback for intraday transactions."""
         transactions = self._get_transactions_from_data(data, event_data)
-        self.manage_lectura_callback(transactions, event_data)
-
-        return True
+        return self.manage_lectura_callback(transactions, event_data)
 
     def _register_callback(self, access_data, event, target):
         """Registra un callback en BankInPlay para un evento."""

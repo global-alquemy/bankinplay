@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="bankinplay_pull_wizard_form" model="ir.ui.view">
+        <field name="name">bankinplay.pull.wizard.form</field>
+        <field name="model">bankinplay.pull.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Descargar extractos desde fecha">
+                <p class="text-muted">
+                    Cada diario pide el rango a BankInPlay en bloques de varios días
+                    ("Días por petición" del proveedor), no un día por llamada.
+                    Los movimientos que ya están en Odoo se ignoran.
+                </p>
+                <group>
+                    <group>
+                        <field name="date_since"/>
+                        <field name="date_until"/>
+                    </group>
+                </group>
+                <field name="provider_ids" options="{'no_create': True}">
+                    <tree>
+                        <field name="journal_id"/>
+                        <field name="company_id" groups="base.group_multi_company"/>
+                        <field name="bankinplay_import_type"/>
+                        <field name="bankinplay_block_days"/>
+                    </tree>
+                </field>
+                <footer>
+                    <button name="action_pull" string="Descargar" type="object" class="btn-primary"/>
+                    <button string="Cancelar" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_bankinplay_pull_wizard" model="ir.actions.act_window">
+        <field name="name">Descargar extractos desde fecha</field>
+        <field name="res_model">bankinplay.pull.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+
+    <menuitem id="menu_bip_pull_wizard"
+              name="Descargar extractos desde fecha"
+              action="action_bankinplay_pull_wizard"
+              parent="menu_bankinplay_root"
+              sequence="75"/>
+</odoo>

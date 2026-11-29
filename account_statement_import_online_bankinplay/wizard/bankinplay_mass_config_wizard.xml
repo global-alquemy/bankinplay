@@ -32,6 +32,8 @@
                             <field name="interval_type" class="oe_inline"/>
                         </div>
                         <field name="statement_creation_mode"/>
+                        <field name="bankinplay_block_days"/>
+                        <field name="bankinplay_lookback_days"/>
                     </group>
                 </group>
                 <group>

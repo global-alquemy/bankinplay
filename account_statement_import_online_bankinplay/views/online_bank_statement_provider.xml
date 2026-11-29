@@ -14,6 +14,8 @@
                     </div>
                     <field name="bankinplay_date_field" />
                     <field name="bankinplay_import_type" />
+                    <field name="bankinplay_block_days" />
+                    <field name="bankinplay_lookback_days" />
                     <field name="bankinplay_is_card" />
                     <field name="bankinplay_card_number" invisible="not bankinplay_is_card"/>
                 </group>

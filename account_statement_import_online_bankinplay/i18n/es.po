@@ -813,3 +813,52 @@ msgstr ""
 #: model_terms:ir.ui.view,arch_db:account_statement_import_online_bankinplay.view_bankinplay_log_search
 msgid "Éxito"
 msgstr ""
+
+#. module: account_statement_import_online_bankinplay
+#. odoo-python
+#: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
+#, python-format
+msgid "BankInPlay: journal %s has no bank account. Without it, BankInPlay would send the movements of all the accounts. Set the bank account on the journal or remove the BankInPlay download from it."
+msgstr "BankInPlay: el diario %s no tiene cuenta bancaria. Sin ella, BankInPlay enviaría los movimientos de todas las cuentas. Indica la cuenta bancaria en el diario o quítale la descarga de BankInPlay."
+
+#. module: account_statement_import_online_bankinplay
+#. odoo-python
+#: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
+#, python-format
+msgid "BankInPlay: journal %s is configured as a card but has no card number."
+msgstr "BankInPlay: el diario %s está configurado como tarjeta pero no tiene número de tarjeta."
+
+#. module: account_statement_import_online_bankinplay
+#. odoo-python
+#: code:addons/account_statement_import_online_bankinplay/wizard/bankinplay_mass_config_wizard.py:0
+#, python-format
+msgid "%d journal(s) skipped (no bank account): %s"
+msgstr "%d diario(s) omitido(s) (sin cuenta bancaria): %s"
+
+#. module: account_statement_import_online_bankinplay
+#. odoo-python
+#: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
+#, python-format
+msgid "BankInPlay: nothing to download for journal %s in that period. With the 'Close' import type the current day is not requested because its closing does not exist yet."
+msgstr "BankInPlay: no hay nada que descargar para el diario %s en ese periodo. Con el tipo de importación 'Cierre' no se pide el día en curso porque su cierre todavía no existe."
+
+#. module: account_statement_import_online_bankinplay
+#. odoo-python
+#: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
+#, python-format
+msgid "Failed to obtain statement data for period since %s until %s: %s. See server logs for more details."
+msgstr "No se pudieron obtener los datos del extracto del periodo desde %s hasta %s: %s. Consulte el registro del servidor para más detalles."
+
+#. module: account_statement_import_online_bankinplay
+#. odoo-python
+#: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
+#, python-format
+msgid "Issue with Online Bank Statement Provider"
+msgstr "Incidencia con el proveedor de extractos bancarios en línea"
+
+#. module: account_statement_import_online_bankinplay
+#. odoo-python
+#: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
+#, python-format
+msgid "N/A"
+msgstr "N/D"
