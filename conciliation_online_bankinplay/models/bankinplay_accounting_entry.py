@@ -283,7 +283,7 @@ class BankinplayAccountingEntryAttempt(models.Model):
     result = fields.Selection(
         [('success', 'OK'), ('error', 'Error'), ('skipped', 'Omitido'),
          ('waiting', 'En espera'), ('superseded', 'Sustituido'),
-         ('conflict', 'Conflicto')])
+         ('conflict', 'Conflicto'), ('undone', 'Deshecho')])
     message = fields.Text()
     line_id = fields.Many2one(
         'bankinplay.accounting.entry.line', ondelete='set null')
