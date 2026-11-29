@@ -49,14 +49,18 @@ class BankinplayMassConfigWizard(models.TransientModel):
             ("days", "Day(s)"),
             ("weeks", "Week(s)"),
         ],
-        default="hours",
+        # Una vez al día: con "Días hacia atrás" cada descarga ya repasa los
+        # días anteriores, y en cierre el día en curso no tiene datos.
+        default="days",
         required=True,
     )
     interval_number = fields.Integer(
         string="Scheduled update interval",
-        default=4,
+        default=1,
         required=True,
     )
+    bankinplay_block_days = fields.Integer(string="Días por petición", default=31)
+    bankinplay_lookback_days = fields.Integer(string="Días hacia atrás", default=3)
     statement_creation_mode = fields.Selection(
         selection=[
             ("daily", "Day"),
@@ -118,6 +122,8 @@ class BankinplayMassConfigWizard(models.TransientModel):
             'bankinplay_date_field': self.bankinplay_date_field,
             'interval_type': self.interval_type,
             'interval_number': self.interval_number,
+            'bankinplay_block_days': self.bankinplay_block_days,
+            'bankinplay_lookback_days': self.bankinplay_lookback_days,
             'statement_creation_mode': self.statement_creation_mode,
             'tz': self.tz,
             'active': True,
@@ -149,8 +155,14 @@ class BankinplayMassConfigWizard(models.TransientModel):
         created_count = 0
         updated_count = 0
         skipped_journals = []
+        no_account_journals = []
 
         for journal in journals:
+            # Sin cuenta, BankInPlay mandaría los movimientos de todas las
+            # cuentas a este diario.
+            if not journal.bank_account_id:
+                no_account_journals.append(journal.name)
+                continue
             existing_provider = Provider.search([
                 ('journal_id', '=', journal.id)
             ], limit=1)
@@ -175,6 +187,14 @@ class BankinplayMassConfigWizard(models.TransientModel):
                 _("%d journal(s) skipped (already configured): %s") % (
                     len(skipped_journals),
                     ", ".join(skipped_journals)
+                )
+            )
+
+        if no_account_journals:
+            message_parts.append(
+                _("%d journal(s) skipped (no bank account): %s") % (
+                    len(no_account_journals),
+                    ", ".join(no_account_journals)
                 )
             )
 
