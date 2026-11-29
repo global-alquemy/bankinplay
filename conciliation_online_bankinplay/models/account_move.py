@@ -109,6 +109,31 @@ class AccountMove(models.Model):
 
         return super(AccountMove, self)._reverse_moves(default_values_list, cancel)
 
+    def action_bankinplay_resend(self):
+        """Vuelve a mandar a BankInPlay el estado de las facturas elegidas en la
+        próxima exportación de documentos. Para las que se cobraron o se les
+        quitó el pago sin que se avisara (antes de marcarlo al desconciliar)."""
+        lines = self.mapped("line_ids").filtered(
+            lambda l: l.bankinplay_sent
+            and l.account_id.user_type_id.type in ("payable", "receivable"))
+        lines.with_context(skip_bankinplay_tracking=True).write(
+            {"bankinplay_needs_update": True})
+        message = _(
+            "%(lines)s vencimiento(s) de %(moves)s factura(s) se volverán a mandar "
+            "a BankInPlay en la próxima exportación de documentos. Las que no "
+            "se habían mandado nunca ya se mandan solas si tienen importe "
+            "pendiente.") % {"lines": len(lines), "moves": len(lines.mapped("move_id"))}
+        return {
+            "type": "ir.actions.client",
+            "tag": "display_notification",
+            "params": {
+                "title": _("Reenviar a BankInPlay"),
+                "message": message,
+                "type": "success",
+                "sticky": False,
+            },
+        }
+
     def action_bankinplay_revert_and_reprocess(self):
         """Revolcado del histórico: revierte la conciliación de los extractos
         afectados (vuelven a is_reconciled=False) y relanza la importación con
@@ -125,7 +150,8 @@ class AccountMove(models.Model):
             if not stmt_line:
                 skipped += 1
                 continue
-            stmt_line.button_undo_reconciliation()
+            stmt_line.with_context(
+                bankinplay_allow_unreconcile=True).button_undo_reconciliation()
             reverted += 1
             comp_id = move.company_id.id
             lo, hi = ranges.get(comp_id, (move.date, move.date))
@@ -163,3 +189,35 @@ class AccountMove(models.Model):
                 'sticky': True,
             },
         }
+
+
+class AccountPartialReconcile(models.Model):
+    _inherit = "account.partial.reconcile"
+
+    # Cobrar, pagar o quitar un pago siempre crea o borra conciliaciones
+    # parciales, se haga desde donde se haga. El widget de pagos de la factura
+    # las borra directamente (sin remove_move_reconcile), deshacer la
+    # conciliación de un extracto o pasar un pago a borrador llama a
+    # remove_move_reconcile solo con los apuntes del banco o del pago, y el
+    # estado de pago es calculado (no pasa por write). Por eso una factura a la
+    # que se le quitaba el pago no se volvía a mandar a BankInPlay como
+    # pendiente. Aquí se marcan los apuntes de los dos lados.
+    @api.model_create_multi
+    def create(self, vals_list):
+        partials = super().create(vals_list)
+        partials._bankinplay_mark_lines()
+        return partials
+
+    def unlink(self):
+        partials = self.exists()
+        (partials.mapped("debit_move_id") | partials.mapped("credit_move_id")).mapped(
+            "move_id.statement_line_id")._bankinplay_check_unreconcile()
+        partials._bankinplay_mark_lines()
+        return super().unlink()
+
+    def _bankinplay_mark_lines(self):
+        lines = (self.mapped("debit_move_id") | self.mapped("credit_move_id")).filtered(
+            lambda l: l.bankinplay_sent and not l.bankinplay_needs_update)
+        if lines:
+            lines.with_context(skip_bankinplay_tracking=True).write(
+                {"bankinplay_needs_update": True})

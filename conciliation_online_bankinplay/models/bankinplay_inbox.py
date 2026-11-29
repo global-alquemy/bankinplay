@@ -21,6 +21,7 @@ INBOX_STATES = [
     ('skipped', 'Omitido'),
     ('superseded', 'Sustituido'),
     ('conflict', 'Conflicto'),
+    ('undone', 'Deshecho'),
 ]
 
 DEFAULT_BATCH = 10
@@ -177,12 +178,34 @@ class BankinplayInboxMixin(models.AbstractModel):
         raise NotImplementedError
 
     # ------------------------------------------------------------------
+    # Deshacer la conciliación de BankInPlay (botón)
+    # ------------------------------------------------------------------
+    def action_undo_bankinplay_reconciliation(self):
+        """Deshace en Odoo la conciliación que hizo BankInPlay.
+
+        Desde la factura o el extracto está bloqueado (ver
+        bankinplay_unreconcile.py) para que Odoo y BankInPlay no queden
+        descuadrados sin querer. Las facturas vuelven a quedar pendientes y se
+        reenvían a BankInPlay; con "Reprocesar" se puede volver a aplicar.
+        """
+        for rec in self.filtered(lambda r: r.state == 'done'):
+            if rec.statement_line_id:
+                rec.statement_line_id._bankinplay_undo_reconciliation()
+            for fname in ('document_ids', 'line_ids'):
+                if fname in rec._fields:
+                    rec[fname].filtered(lambda l: l.state == 'done').write(
+                        {'state': 'pending'})
+            rec._set_state('undone', 'undone', _(
+                'Conciliación deshecha en Odoo por %s.') % self.env.user.name)
+        return True
+
+    # ------------------------------------------------------------------
     # Reproceso manual (botón)
     # ------------------------------------------------------------------
     def action_reprocess(self):
-        """Fuerza el reproceso: error/superseded/conflict -> ready y procesa."""
+        """Fuerza el reproceso: error/superseded/conflict/undone -> ready y procesa."""
         reprocessable = self.filtered(
-            lambda r: r.state in ('error', 'superseded', 'conflict', 'ready'))
+            lambda r: r.state in ('error', 'superseded', 'conflict', 'ready', 'undone'))
         reprocessable.write({'state': 'ready', 'last_attempt': False})
         for rec in reprocessable:
             try:
