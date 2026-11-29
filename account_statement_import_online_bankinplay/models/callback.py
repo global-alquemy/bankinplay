@@ -46,7 +46,7 @@ class CallbackController(http.Controller):
             desencrypt_data, event_data
         )
 
-        if response:
+        if response is True:
             request_id.write({
                 'status': 'success',
                 'related_log_id': log_entry.id,
@@ -54,6 +54,17 @@ class CallbackController(http.Controller):
             log_entry.write({
                 'status': 'success',
                 'related_log_id': request_id.id,
+            })
+        elif response:
+            # No importado (p. ej. diario sin cuenta): queda el motivo en el log.
+            request_id.write({
+                'status': 'error',
+                'related_log_id': log_entry.id,
+            })
+            log_entry.write({
+                'status': 'error',
+                'related_log_id': request_id.id,
+                'notes': response,
             })
 
         return {"status": "success", "message": "Datos recibidos correctamente"}
@@ -88,7 +99,7 @@ class CallbackController(http.Controller):
             desencrypt_data, event_data
         )
 
-        if response:
+        if response is True:
             request_id.write({
                 'status': 'success',
                 'related_log_id': log_entry.id,
@@ -96,6 +107,17 @@ class CallbackController(http.Controller):
             log_entry.write({
                 'status': 'success',
                 'related_log_id': request_id.id,
+            })
+        elif response:
+            # No importado (p. ej. diario sin cuenta): queda el motivo en el log.
+            request_id.write({
+                'status': 'error',
+                'related_log_id': log_entry.id,
+            })
+            log_entry.write({
+                'status': 'error',
+                'related_log_id': request_id.id,
+                'notes': response,
             })
 
         # Responder al cliente
@@ -131,7 +153,7 @@ class CallbackController(http.Controller):
             desencrypt_data, event_data
         )
 
-        if response:
+        if response is True:
             request_id.write({
                 'status': 'success',
                 'related_log_id': log_entry.id,
@@ -139,6 +161,17 @@ class CallbackController(http.Controller):
             log_entry.write({
                 'status': 'success',
                 'related_log_id': request_id.id,
+            })
+        elif response:
+            # No importado (p. ej. diario sin cuenta): queda el motivo en el log.
+            request_id.write({
+                'status': 'error',
+                'related_log_id': log_entry.id,
+            })
+            log_entry.write({
+                'status': 'error',
+                'related_log_id': request_id.id,
+                'notes': response,
             })
 
         # Responder al cliente

@@ -4,11 +4,13 @@
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, time, timedelta
 
 import pytz
 
 from odoo import _, api, fields, models
+from odoo.exceptions import UserError
+from odoo.tools import html_escape
 
 _logger = logging.getLogger(__name__)
 
@@ -51,6 +53,22 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         string='Número de tarjeta',
     )
 
+    bankinplay_block_days = fields.Integer(
+        string='Días por petición',
+        default=31,
+        help="Cada petición a BankInPlay cubre como máximo estos días; al "
+        "recibir la respuesta los movimientos se reparten en extractos según "
+        "el modo de creación (diario, semanal...).",
+    )
+
+    bankinplay_lookback_days = fields.Integer(
+        string='Días hacia atrás',
+        default=3,
+        help="La descarga programada vuelve a pedir estos días anteriores a la "
+        "última descarga, para recuperar días que fallaron o cuyo cierre llegó "
+        "tarde. Los movimientos que ya están en Odoo se ignoran.",
+    )
+
     @api.onchange('service')
     def _onchange_service_bankinplay(self):
         """Auto-fill credentials from company when bankinplay is selected."""
@@ -91,17 +109,40 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         return new_transactions, {}
 
     def _bankinplay_retrieve_data(self, date_since, date_until):
+        self._bankinplay_request(
+            self._bankinplay_access_data(), date_since, date_until)
+
+    def _bankinplay_access_data(self):
+        """Login y cuenta (o tarjeta) de BankInPlay de este diario."""
+        self.ensure_one()
         interface_model = self.env["bankinplay.interface"]
         access_data = interface_model._login(self.username, self.password)
 
+        # Sin cuenta (o sin número de tarjeta) la petición saldría sin filtro y
+        # BankInPlay devolvería los movimientos de todas las cuentas, que
+        # acabarían en este diario.
         if self.bankinplay_is_card:
-            if self.bankinplay_card_number:
-                access_data = interface_model._set_access_card(
-                    access_data, self.bankinplay_card_number)
+            if not self.bankinplay_card_number:
+                raise UserError(_(
+                    "BankInPlay: journal %s is configured as a card but has no "
+                    "card number.") % self.journal_id.display_name)
+            access_data = interface_model._set_access_card(
+                access_data, self.bankinplay_card_number)
         elif self.account_number:
             access_data = interface_model._set_access_account(
                 access_data, self.account_number)
+        else:
+            raise UserError(_(
+                "BankInPlay: journal %s has no bank account. Without it, "
+                "BankInPlay would send the movements of all the accounts. Set "
+                "the bank account on the journal or remove the BankInPlay "
+                "download from it.") % self.journal_id.display_name)
+        return access_data
 
+    def _bankinplay_request(self, access_data, date_since, date_until):
+        """Una petición a BankInPlay para [date_since, date_until)."""
+        self.ensure_one()
+        interface_model = self.env["bankinplay.interface"]
         if self.bankinplay_is_card:
             interface_model._get_card_transactions(
                 access_data, date_since, date_until, self)
@@ -111,6 +152,90 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         else:
             interface_model._get_closing_transactions(
                 access_data, date_since, date_until, self)
+
+    def _pull(self, date_since, date_until):
+        """BankInPlay: una petición por bloque de días, no una por día.
+
+        OCA pide un periodo de extracto por llamada (en modo diario, un día por
+        cuenta y llamada). BankInPlay responde por webhook y la respuesta ya se
+        reparte en extractos por periodo, así que basta con pedir el rango en
+        bloques de ``bankinplay_block_days``.
+        """
+        bankinplay = self.filtered(lambda p: p.service == "bankinplay")
+        others = self - bankinplay
+        res = []
+        if others:
+            res = super(OnlineBankStatementProviderBankInPlay, others)._pull(
+                date_since, date_until)
+        for provider in bankinplay:
+            provider._bankinplay_pull(date_since, date_until)
+        return res
+
+    def _bankinplay_today(self):
+        return datetime.now(pytz.timezone(self.tz or "UTC")).date()
+
+    def _bankinplay_pull_blocks(self, date_since, date_until):
+        """Bloques [desde, hasta) de días a pedir a BankInPlay."""
+        self.ensure_one()
+        start = date_since.date()
+        if self.env.context.get("scheduled"):
+            # Volver a pedir unos días: recupera los que fallaron o cuyo
+            # cierre llegó tarde. Lo ya importado se ignora.
+            start -= timedelta(days=max(self.bankinplay_lookback_days, 0))
+        end = date_until.date()
+        if date_until.time() != time.min:
+            end += timedelta(days=1)
+        if not self.bankinplay_is_card and self.bankinplay_import_type != "intraday":
+            # El cierre del día en curso todavía no existe.
+            end = min(end, self._bankinplay_today())
+        step = timedelta(days=max(self.bankinplay_block_days, 1))
+        blocks = []
+        while start < end:
+            stop = min(start + step, end)
+            blocks.append((datetime.combine(start, time.min),
+                           datetime.combine(stop, time.min)))
+            start = stop
+        return blocks
+
+    def _bankinplay_pull(self, date_since, date_until):
+        self.ensure_one()
+        is_scheduled = self.env.context.get("scheduled")
+        blocks = self._bankinplay_pull_blocks(date_since, date_until)
+        if not blocks and not is_scheduled:
+            raise UserError(_(
+                "BankInPlay: nothing to download for journal %s in that period. "
+                "With the 'Close' import type the current day is not requested "
+                "because its closing does not exist yet.")
+                % self.journal_id.display_name)
+        if blocks:
+            try:
+                access_data = self._bankinplay_access_data()
+                for block_since, block_until in blocks:
+                    self._bp_log(
+                        "BankInPlay: petición de %s del %s al %s",
+                        self.journal_id.name, block_since, block_until)
+                    self._bankinplay_request(access_data, block_since, block_until)
+            except BaseException as exception:
+                if not is_scheduled:
+                    raise
+                self._bankinplay_log_pull_error(exception, blocks[0][0], blocks[-1][1])
+        if is_scheduled:
+            self._schedule_next_run()
+
+    def _bankinplay_log_pull_error(self, exception, date_since, date_until):
+        """Igual que OCA con la descarga programada: log y aviso en el proveedor."""
+        if hasattr(self, "_log_provider_exception"):
+            return self._log_provider_exception(exception, date_since, date_until)
+        _logger.warning(
+            'Online Bank Statement Provider "%s" failed to obtain statement '
+            "data since %s until %s", self.name, date_since, date_until,
+            exc_info=True)
+        self.message_post(
+            body=_("Failed to obtain statement data for period since %s until "
+                   "%s: %s. See server logs for more details.") % (
+                date_since, date_until, html_escape(str(exception)) or _("N/A")),
+            subject=_("Issue with Online Bank Statement Provider"),
+        )
 
     def _bankinplay_get_transaction_vals(self, transaction, sequence):
         """Translate information from BankInPlay to statement line vals."""

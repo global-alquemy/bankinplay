@@ -4,7 +4,7 @@
 # License AGPL-3.0 or later (https://www.gnu.org/licenses/agpl.html).
 {
     "name": "Online Bank Statements: BankInPlay",
-    "version": "16.1.5.0.2",
+    "version": "16.1.6.0.0",
     "category": "Account",
     "author": "Alquemy",
     "website": "https://www.alquemy.es",
@@ -16,6 +16,7 @@
         "data/bankinplay_data.xml",
         "views/menus.xml",
         "wizard/bankinplay_mass_config_wizard.xml",
+        "wizard/bankinplay_pull_wizard.xml",
         "views/online_bank_statement_provider.xml",
         "views/res_company.xml",
         "views/bankinplay_log.xml",
