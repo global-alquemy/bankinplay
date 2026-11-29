@@ -9,7 +9,7 @@
         <field name="model">bankinplay.conciliation.movement</field>
         <field name="arch" type="xml">
             <tree decoration-danger="state in ('error','conflict')"
-                  decoration-muted="state in ('skipped','superseded')"
+                  decoration-muted="state in ('skipped','superseded','undone')"
                   decoration-success="state == 'done'"
                   decoration-info="state == 'ready'">
                 <field name="create_date"/>
@@ -35,6 +35,11 @@
                 <header>
                     <button name="action_reprocess" type="object"
                             string="Reprocesar" class="btn-primary"/>
+                    <button name="action_undo_bankinplay_reconciliation" type="object"
+                            string="Deshacer conciliación"
+                            invisible="state != 'done'"
+                            groups="account.group_account_manager"
+                            confirm="Se deshará en Odoo la conciliación de la línea del extracto y las facturas volverán a quedar pendientes (se avisará a BankInPlay en la próxima exportación de documentos). Para volver a aplicarla, «Reprocesar». ¿Seguir?"/>
                     <field name="state" widget="statusbar"
                            statusbar_visible="waiting,ready,done"/>
                 </header>
@@ -133,7 +138,7 @@
         <field name="model">bankinplay.accounting.entry</field>
         <field name="arch" type="xml">
             <tree decoration-danger="state in ('error','conflict')"
-                  decoration-muted="state in ('skipped','superseded')"
+                  decoration-muted="state in ('skipped','superseded','undone')"
                   decoration-success="state == 'done'"
                   decoration-info="state == 'ready'">
                 <field name="create_date"/>
@@ -156,6 +161,11 @@
                 <header>
                     <button name="action_reprocess" type="object"
                             string="Reprocesar" class="btn-primary"/>
+                    <button name="action_undo_bankinplay_reconciliation" type="object"
+                            string="Deshacer conciliación"
+                            invisible="state != 'done'"
+                            groups="account.group_account_manager"
+                            confirm="Se deshará en Odoo la conciliación de la línea del extracto y las facturas volverán a quedar pendientes (se avisará a BankInPlay en la próxima exportación de documentos). Para volver a aplicarla, «Reprocesar». ¿Seguir?"/>
                     <field name="state" widget="statusbar"
                            statusbar_visible="waiting,ready,done"/>
                 </header>

@@ -317,7 +317,7 @@ class BankinplayConciliationAttempt(models.Model):
     result = fields.Selection(
         [('success', 'OK'), ('error', 'Error'), ('skipped', 'Omitido'),
          ('waiting', 'En espera'), ('superseded', 'Sustituido'),
-         ('conflict', 'Conflicto')])
+         ('conflict', 'Conflicto'), ('undone', 'Deshecho')])
     message = fields.Text()
     document_id = fields.Many2one(
         'bankinplay.conciliation.document', ondelete='set null')
