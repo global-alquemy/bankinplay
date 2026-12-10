@@ -483,6 +483,11 @@ class BankinPlayInterface(models.AbstractModel):
             _logger.warning("BankInPlay: %s", reason)
             return reason
 
+        # El webhook entra como usuario público, cuyas compañías no tienen por
+        # qué incluir la del diario: sin esto Odoo 17 deja los asientos sin
+        # compañía y rechaza toda la importación ("Empresas incompatibles").
+        provider_id = provider_id.with_company(provider_id.journal_id.company_id)
+
         lines = []
         lines.extend(transactions)
 
