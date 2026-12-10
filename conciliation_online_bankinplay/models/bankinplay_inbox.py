@@ -90,6 +90,19 @@ class BankinplayInboxMixin(models.AbstractModel):
                 lambda line: line.unique_import_id.startswith(self.cuenta_bancaria + '-'))
         return lines if len(lines) == 1 else StLine
 
+    def _bankinplay_account_by_code(self, code):
+        """Cuenta de la compañía del registro con ese código.
+
+        En Odoo 18 una cuenta puede ser de varias compañías (``company_ids``) y
+        su código depende de la compañía activa: se busca con la del registro.
+        """
+        self.ensure_one()
+        Account = self.env['account.account'].with_company(self.company_id)
+        return Account.search([
+            *Account._check_company_domain(self.company_id),
+            ('code', '=', code),
+        ], limit=1)
+
     def _is_ready(self):
         """Readiness específico del flujo. Por defecto, con línea de extracto basta."""
         self.ensure_one()

@@ -26,7 +26,7 @@ action = {
     'type': 'ir.actions.act_window',
     'name': 'Asientos BankInPlay con facturas sin conciliar',
     'res_model': 'account.move',
-    'view_mode': 'tree,form',
+    'view_mode': 'list,form',
     'domain': [('id', 'in', moves.ids)],
     'context': {'create': False},
 }

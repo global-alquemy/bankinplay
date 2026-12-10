@@ -16,8 +16,7 @@ class ConciliationCallbackController(http.Controller):
     @http.route('/webhook/conciliacionTerceros', auth='public', methods=['POST'], type='json')
     def callback_conciliacion_terceros(self, **kw):
         data = json.loads(
-            request.httprequest.data.decode(
-                request.httprequest.charset or "utf-8")
+            request.httprequest.get_data(as_text=True)
         )
         interface_model = request.env["bankinplay.interface"].sudo()
         log_entry, desencrypt_data, request_id = interface_model.manage_generic_callback(
@@ -61,8 +60,7 @@ class ConciliationCallbackController(http.Controller):
     @http.route('/webhook/asientoContable', auth='public', methods=['POST'], type='json')
     def callback_asiento_contable(self, **kw):
         data = json.loads(
-            request.httprequest.data.decode(
-                request.httprequest.charset or "utf-8")
+            request.httprequest.get_data(as_text=True)
         )
         interface_model = request.env["bankinplay.interface"].sudo()
         log_entry, desencrypt_data, request_id = interface_model.manage_generic_callback(

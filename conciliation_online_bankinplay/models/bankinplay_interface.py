@@ -54,8 +54,9 @@ class BankinPlayInterface(models.AbstractModel):
 
         date = start_date.strftime("%d/%m/%Y")
 
-        account_plan = self.env['account.account'].search(
-            [('company_id', '=', company_id.id)])
+        # Odoo 18: cuentas compartidas entre compañías y código por compañía.
+        Account = self.env['account.account'].with_company(company_id)
+        account_plan = Account.search(Account._check_company_domain(company_id))
         code_size = len(account_plan[0].code)
         accounts = []
         for account in account_plan:
@@ -127,7 +128,8 @@ class BankinPlayInterface(models.AbstractModel):
 
         # domain.extend(['|', ('bankinplay_sent', '=', False), ('bankinplay_update', '=', True)])
 
-        contact_ids = self.env['res.partner'].search(domain)
+        # Cuentas contables (propiedades) y sus códigos en la compañía exportada.
+        contact_ids = self.env['res.partner'].with_company(company_id).search(domain)
         contacts = []
         for c in contact_ids:
             configuracion_contable = []
@@ -609,9 +611,10 @@ class BankinPlayInterface(models.AbstractModel):
         account_move_lines = []
         for st in statement_line_ids:
             movimiento_id = st.unique_import_id.split('-')[-1]
-            account_code = st.move_id.journal_id.default_account_id.code
+            journal_account = st.move_id.journal_id.default_account_id
+            account_code = journal_account.with_company(st.company_id).code
 
-            for line in st.move_id.line_ids.filtered(lambda x: x.account_id.code == account_code):
+            for line in st.move_id.line_ids.filtered(lambda x: x.account_id == journal_account):
                 account_move_line = {
                     "movimiento_id": movimiento_id,
                     "cuenta_contable": account_code,

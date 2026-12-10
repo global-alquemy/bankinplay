@@ -58,17 +58,14 @@ class BankinplayAccountingEntry(models.Model):
         excludes = (self.env['ir.config_parameter'].sudo().get_param(
             'bankinplay.asiento_hold_account_excludes') or '')
         excludes = [c.strip() for c in excludes.split(',') if c.strip()]
-        bank_code = self.statement_line_id.journal_id.default_account_id.code \
-            if self.statement_line_id else None
+        bank_code = self.statement_line_id.journal_id.default_account_id.with_company(
+            self.company_id).code if self.statement_line_id else None
         for line in self.line_ids:
             if bank_code and line.cuenta_contable == bank_code:
                 continue
             if line.cuenta_contable in excludes:
                 continue
-            account = self.env['account.account'].search([
-                ('code', '=', line.cuenta_contable),
-                ('company_id', '=', self.company_id.id),
-            ], limit=1)
+            account = self._bankinplay_account_by_code(line.cuenta_contable)
             if account and account.account_type in RECEIVABLE_PAYABLE:
                 return True
         return False
@@ -150,11 +147,12 @@ class BankinplayAccountingEntry(models.Model):
           lo contablemente correcto. ``replace_bank_line=True``.
         """
         self.ensure_one()
-        AA = self.env['account.account']
         sl = self.statement_line_id
         liquidity, _susp, _other = sl._seek_for_lines()
-        journal_account = sl.journal_id.default_account_id
-        bank_codes = set(filter(None, liquidity.mapped('account_id.code')))
+        # Códigos en la compañía del movimiento (en Odoo 18 dependen de ella).
+        journal_account = sl.journal_id.default_account_id.with_company(self.company_id)
+        bank_codes = set(filter(None, liquidity.account_id.with_company(
+            self.company_id).mapped('code')))
         if journal_account.code:
             bank_codes.add(journal_account.code)
         bank_side = 'H' if sl.amount < 0 else 'D'  # pago -> haber, cobro -> debe
@@ -181,10 +179,7 @@ class BankinplayAccountingEntry(models.Model):
         replace_bank_line = False
         lines_to_post = resto
         if bank_line is not None and not matched_by_code:
-            bank_account = AA.search([
-                ('code', '=', bank_line.cuenta_contable),
-                ('company_id', '=', self.company_id.id),
-            ], limit=1)
+            bank_account = self._bankinplay_account_by_code(bank_line.cuenta_contable)
             if bank_account and bank_account == journal_account:
                 # Misma cuenta con distinto formato de código: modo normal (saltar).
                 pass
@@ -212,10 +207,7 @@ class BankinplayAccountingEntry(models.Model):
 
         new_aml = []
         for line in lines_to_post:
-            account = AA.search([
-                ('code', '=', line.cuenta_contable),
-                ('company_id', '=', self.company_id.id),
-            ], limit=1)
+            account = self._bankinplay_account_by_code(line.cuenta_contable)
             if not account:
                 line.write({
                     'state': 'invalid',

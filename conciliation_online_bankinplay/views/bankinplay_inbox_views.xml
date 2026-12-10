@@ -8,7 +8,7 @@
         <field name="name">bankinplay.conciliation.movement.tree</field>
         <field name="model">bankinplay.conciliation.movement</field>
         <field name="arch" type="xml">
-            <tree decoration-danger="state in ('error','conflict')"
+            <list decoration-danger="state in ('error','conflict')"
                   decoration-muted="state in ('skipped','superseded','undone')"
                   decoration-success="state == 'done'"
                   decoration-info="state == 'ready'">
@@ -23,7 +23,7 @@
                 <field name="last_attempt" optional="hide"/>
                 <field name="state"/>
                 <field name="currency_id" column_invisible="1"/>
-            </tree>
+            </list>
         </field>
     </record>
 
@@ -66,7 +66,7 @@
                     <notebook>
                         <page string="Documentos / anticipos">
                             <field name="document_ids">
-                                <tree decoration-muted="state == 'invalid'"
+                                <list decoration-muted="state == 'invalid'"
                                       decoration-success="state == 'done'">
                                     <field name="line_type"/>
                                     <field name="no_documento"/>
@@ -79,19 +79,19 @@
                                     <field name="move_line_id"/>
                                     <field name="state"/>
                                     <field name="currency_id" column_invisible="1"/>
-                                </tree>
+                                </list>
                             </field>
                         </page>
                         <page string="Intentos">
                             <field name="attempt_ids">
-                                <tree decoration-danger="result == 'error'"
+                                <list decoration-danger="result == 'error'"
                                       decoration-success="result == 'success'">
                                     <field name="date"/>
                                     <field name="result"/>
                                     <field name="message"/>
                                     <field name="user_id"/>
                                     <field name="log_id"/>
-                                </tree>
+                                </list>
                             </field>
                         </page>
                     </notebook>
@@ -126,7 +126,7 @@
     <record id="action_bankinplay_conciliation_movement" model="ir.actions.act_window">
         <field name="name">BankInPlay: Conciliación terceros (inbox)</field>
         <field name="res_model">bankinplay.conciliation.movement</field>
-        <field name="view_mode">tree,form</field>
+        <field name="view_mode">list,form</field>
         <field name="context">{'search_default_error': 1, 'search_default_ready': 1, 'search_default_waiting': 1}</field>
     </record>
 
@@ -137,7 +137,7 @@
         <field name="name">bankinplay.accounting.entry.tree</field>
         <field name="model">bankinplay.accounting.entry</field>
         <field name="arch" type="xml">
-            <tree decoration-danger="state in ('error','conflict')"
+            <list decoration-danger="state in ('error','conflict')"
                   decoration-muted="state in ('skipped','superseded','undone')"
                   decoration-success="state == 'done'"
                   decoration-info="state == 'ready'">
@@ -149,7 +149,7 @@
                 <field name="hold_until" optional="hide"/>
                 <field name="attempts" optional="show"/>
                 <field name="state"/>
-            </tree>
+            </list>
         </field>
     </record>
 
@@ -193,7 +193,7 @@
                     <notebook>
                         <page string="Apuntes">
                             <field name="line_ids">
-                                <tree decoration-muted="state == 'invalid'"
+                                <list decoration-muted="state == 'invalid'"
                                       decoration-success="state == 'done'">
                                     <field name="no_apunte"/>
                                     <field name="cuenta_contable"/>
@@ -204,19 +204,19 @@
                                     <field name="analytic_account_id"/>
                                     <field name="state"/>
                                     <field name="currency_id" column_invisible="1"/>
-                                </tree>
+                                </list>
                             </field>
                         </page>
                         <page string="Intentos">
                             <field name="attempt_ids">
-                                <tree decoration-danger="result == 'error'"
+                                <list decoration-danger="result == 'error'"
                                       decoration-success="result == 'success'">
                                     <field name="date"/>
                                     <field name="result"/>
                                     <field name="message"/>
                                     <field name="user_id"/>
                                     <field name="log_id"/>
-                                </tree>
+                                </list>
                             </field>
                         </page>
                     </notebook>
@@ -248,7 +248,7 @@
     <record id="action_bankinplay_accounting_entry" model="ir.actions.act_window">
         <field name="name">BankInPlay: Asientos contables (inbox)</field>
         <field name="res_model">bankinplay.accounting.entry</field>
-        <field name="view_mode">tree,form</field>
+        <field name="view_mode">list,form</field>
         <field name="context">{'search_default_error': 1, 'search_default_ready': 1, 'search_default_waiting': 1}</field>
     </record>
 

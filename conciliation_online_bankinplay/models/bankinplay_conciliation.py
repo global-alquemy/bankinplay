@@ -85,9 +85,7 @@ class BankinplayConciliationMovement(models.Model):
             'bankinplay.anticipo_account_code')
         if not code:
             return self.env['account.account']
-        return self.env['account.account'].search([
-            ('code', '=', code), ('company_id', '=', self.company_id.id),
-        ], limit=1)
+        return self._bankinplay_account_by_code(code)
 
     # ------------------------------------------------------------------
     # Procesado (§9.2 parciales, §9.3 anticipos, §9.4 coordinación)

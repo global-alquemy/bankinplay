@@ -10,7 +10,6 @@ from odoo.tools.safe_eval import safe_eval
 import pytz
 
 from odoo import _, api, fields, models
-from odoo.tools import ustr
 from odoo.exceptions import UserError
 
 _logger = logging.getLogger(__name__)

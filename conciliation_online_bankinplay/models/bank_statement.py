@@ -38,8 +38,9 @@ class BankStatementLine(models.Model):
         self.ensure_one()
         self.line_ids.remove_move_reconcile()
         self.payment_ids.unlink()
-        self.with_context(force_delete=True, check_move_validity=False).write({
-            'to_check': False,
+        self.with_context(force_delete=True, check_move_validity=False,
+                          skip_readonly_check=True).write({
+            'checked': True,
             'line_ids': [Command.clear()] + [
                 Command.create(vals) for vals in self._prepare_move_line_default_vals()],
         })
@@ -87,6 +88,7 @@ class BankStatementLine(models.Model):
                 skip_account_move_synchronization=True,
                 force_delete=True,
                 skip_invoice_sync=True,
+                skip_readonly_check=True,
             ).write({"line_ids": [(2, line.id) for line in lines_to_remove]})
 
             for cp in counterparts:
@@ -281,7 +283,8 @@ class BankStatementLine(models.Model):
                 with_what = _("sin factura pendiente que encaje; queda pendiente "
                               "de conciliar")
             parts.append("%s %s · %s · %s · %s" % (
-                line.account_id.code, line.partner_id.name or '',
+                line.account_id.with_company(self.company_id).code,
+                line.partner_id.name or '',
                 amount, side, with_what))
         plan['detail'] = "\n".join(parts)
         return plan

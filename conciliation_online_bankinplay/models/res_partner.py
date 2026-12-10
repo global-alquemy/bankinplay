@@ -9,7 +9,6 @@ from datetime import datetime
 import pytz
 
 from odoo import _, api, fields, models
-from odoo.tools import ustr
 from odoo.exceptions import UserError
 
 _logger = logging.getLogger(__name__)
