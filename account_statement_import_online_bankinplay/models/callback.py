@@ -60,9 +60,13 @@ class CallbackController(http.Controller):
             if isinstance(e, psycopg2.OperationalError) \
                     and e.pgcode in PG_CONCURRENCY_ERRORS_TO_RETRY:
                 raise  # Odoo reintenta la petición entera
+            # Sin event_data entero: las peticiones antiguas llevan las claves.
             _logger.exception(
-                "BankInPlay: error al importar la respuesta %s (%s)",
-                log_entry.response_id, request_id.event_data)
+                "BankInPlay: error al importar la respuesta %s "
+                "(%s, proveedor %s, %s - %s)",
+                log_entry.response_id, triggered_event,
+                event_data.get('provider_id'), event_data.get('date_since'),
+                event_data.get('date_until'))
             response = "Error al importar los movimientos: %s" % (e,)
 
         if response is True:
