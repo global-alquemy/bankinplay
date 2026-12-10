@@ -10,7 +10,6 @@ import pytz
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
-from odoo.tools import html_escape
 
 _logger = logging.getLogger(__name__)
 
@@ -201,6 +200,7 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         self.ensure_one()
         is_scheduled = self.env.context.get("scheduled")
         blocks = self._bankinplay_pull_blocks(date_since, date_until)
+        failed_since = None
         if not blocks and not is_scheduled:
             raise UserError(_(
                 "BankInPlay: nothing to download for journal %s in that period. "
@@ -218,24 +218,11 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
             except BaseException as exception:
                 if not is_scheduled:
                     raise
-                self._bankinplay_log_pull_error(exception, blocks[0][0], blocks[-1][1])
+                self._log_provider_exception(exception, blocks[0][0], blocks[-1][1])
+                failed_since = date_since
         if is_scheduled:
-            self._schedule_next_run()
-
-    def _bankinplay_log_pull_error(self, exception, date_since, date_until):
-        """Igual que OCA con la descarga programada: log y aviso en el proveedor."""
-        if hasattr(self, "_log_provider_exception"):
-            return self._log_provider_exception(exception, date_since, date_until)
-        _logger.warning(
-            'Online Bank Statement Provider "%s" failed to obtain statement '
-            "data since %s until %s", self.name, date_since, date_until,
-            exc_info=True)
-        self.message_post(
-            body=_("Failed to obtain statement data for period since %s until "
-                   "%s: %s. See server logs for more details.") % (
-                date_since, date_until, html_escape(str(exception)) or _("N/A")),
-            subject=_("Issue with Online Bank Statement Provider"),
-        )
+            # Si falla, la siguiente descarga vuelve a pedir desde aquí.
+            self._schedule_next_run(failed_since=failed_since)
 
     def _bankinplay_get_transaction_vals(self, transaction, sequence):
         """Translate information from BankInPlay to statement line vals."""
@@ -266,10 +253,11 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
     ):
         """Filtra por día con la hora local que ya calcula el conector.
 
-        OCA trata la fecha de la línea como UTC: filtra por el periodo y la
-        convierte a la zona horaria del proveedor. Las de BankInPlay ya vienen
-        en hora local (y BankInPlay pide los movimientos por día local), así
-        que esa segunda conversión pasaba al día siguiente las operaciones de
+        OCA trata la fecha de la línea como UTC: filtra por el periodo (en UTC)
+        y la convierte a la zona horaria del proveedor. Las de BankInPlay ya
+        vienen en hora local (y BankInPlay pide los movimientos por día local):
+        se filtra con la fecha pasada a UTC y luego se deja la local, porque
+        esa segunda conversión pasaba al día siguiente las operaciones de
         última hora. Además, con "Fecha valor" el periodo se decide por la
         fecha de operación, que es por la que BankInPlay los selecciona.
         """
@@ -280,9 +268,10 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         line_dates = {}
         for line in unfiltered_lines:
             line_dates[id(line)] = line["date"]
-            period_date = line.pop("_bankinplay_period_date", None)
-            if period_date:
-                line["date"] = period_date
+            period_date = line.pop("_bankinplay_period_date", None) or line["date"]
+            # OCA 18 compara en UTC con los límites del periodo (medianoche del
+            # proveedor pasada a UTC).
+            line["date"] = self._provider_tz_to_utc(period_date)
         lines = super()._get_statement_filtered_lines(
             unfiltered_lines, statement_values,
             statement_date_since, statement_date_until)

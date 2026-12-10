@@ -17,12 +17,12 @@
                     </group>
                 </group>
                 <field name="provider_ids" options="{'no_create': True}">
-                    <tree>
+                    <list>
                         <field name="journal_id"/>
                         <field name="company_id" groups="base.group_multi_company"/>
                         <field name="bankinplay_import_type"/>
                         <field name="bankinplay_block_days"/>
-                    </tree>
+                    </list>
                 </field>
                 <footer>
                     <button name="action_pull" string="Descargar" type="object" class="btn-primary"/>

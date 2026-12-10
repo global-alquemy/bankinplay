@@ -11,7 +11,6 @@ from urllib.parse import urlparse
 import pytz
 
 from odoo import _, api, fields, models
-from odoo.tools import ustr
 from odoo.exceptions import AccessError, UserError
 
 _logger = logging.getLogger(__name__)

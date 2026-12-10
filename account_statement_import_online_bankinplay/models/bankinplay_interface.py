@@ -483,6 +483,11 @@ class BankinPlayInterface(models.AbstractModel):
             _logger.warning("BankInPlay: %s", reason)
             return reason
 
+        # El webhook entra como usuario público, cuyas compañías no tienen por
+        # qué incluir la del diario: sin esto Odoo deja los asientos sin
+        # compañía y rechaza toda la importación ("Empresas incompatibles").
+        provider_id = provider_id.with_company(provider_id.journal_id.company_id)
+
         lines = []
         lines.extend(transactions)
 
@@ -502,12 +507,15 @@ class BankinPlayInterface(models.AbstractModel):
         # La petición puede cubrir varios días (se pide por bloques): un
         # extracto por periodo, como si se hubiera pedido periodo a periodo.
         # Cada periodo filtra sus líneas y las modifica, por eso va con copias.
+        # Los periodos empiezan a medianoche en la zona horaria del proveedor y,
+        # como en OCA 18, se pasan en UTC.
         period_since = provider_id._get_statement_date_since(statement_date_since)
         while period_since < statement_date_until:
             period_until = period_since + provider_id._get_statement_date_step()
             provider_id._create_or_update_statement(
                 ([dict(line) for line in new_transactions], {}),
-                period_since, period_until)
+                provider_id._provider_tz_to_utc(period_since),
+                provider_id._provider_tz_to_utc(period_until))
             period_since = period_until
 
         return True

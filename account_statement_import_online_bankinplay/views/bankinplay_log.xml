@@ -3,7 +3,7 @@
         <field name="name">bankinplay.log.tree</field>
         <field name="model">bankinplay.log</field>
         <field name="arch" type="xml">
-            <tree decoration-danger="status == 'error'" decoration-muted="status == 'sin_datos'" decoration-success="status == 'success'">
+            <list decoration-danger="status == 'error'" decoration-muted="status == 'sin_datos'" decoration-success="status == 'success'">
                 <field name="date_time"/>
                 <field name="operation_type"/>
                 <field name="status"/>
@@ -14,7 +14,7 @@
                 <field name="signature"/>
                 <field name="triggered_event"/>
                 <field name="related_log_id"/>
-            </tree>
+            </list>
         </field>
     </record>
 
@@ -76,7 +76,7 @@
     <record id="action_bankinplay_log" model="ir.actions.act_window">
         <field name="name">Logs de Bankinplay</field>
         <field name="res_model">bankinplay.log</field>
-        <field name="view_mode">tree,form</field>
+        <field name="view_mode">list,form</field>
         <field name="help" type="html">
             <p>Registro de peticiones y respuestas del sistema.</p>
         </field>
