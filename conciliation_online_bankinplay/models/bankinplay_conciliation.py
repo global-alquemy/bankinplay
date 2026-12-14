@@ -2,15 +2,17 @@
 # License AGPL-3.0 or later (https://www.gnu.org/licenses/agpl.html).
 """Inbox de conciliación de terceros (facturas + anticipos).
 
-Un movimiento bancario -> N documentos (facturas) + N anticipos (retenciones).
-Se concilia por movimiento cuando los documentos cubren el importe del banco.
+Un movimiento bancario -> N documentos (facturas) + N anticipos.
+Se concilia por movimiento cuando los documentos cubren el importe del banco,
+solos o con la diferencia que indique BankInPlay: un anticipo (sobrepago) o un
+asiento de ajuste del mismo movimiento (p. ej. céntimos a la 659).
 Ver SPEC_inbox_bankinplay.md §4.2/4.3, §9.1-9.3.
 """
 import logging
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
-from odoo.tools import float_compare
+from odoo.tools import float_compare, float_is_zero
 
 _logger = logging.getLogger(__name__)
 
@@ -57,16 +59,53 @@ class BankinplayConciliationMovement(models.Model):
                 if d.line_type == 'documento')
 
     # ------------------------------------------------------------------
-    # Readiness (§9.1): los documentos cubren el importe del banco
+    # Readiness (§9.1): los documentos cubren el importe del banco, solos o
+    # con la diferencia que manda BankInPlay
     # ------------------------------------------------------------------
     def _is_ready(self):
         self.ensure_one()
         if not self.statement_line_id:
             return False
-        rounding = self.statement_line_id.currency_id.rounding or 0.01
-        return float_compare(
-            abs(self.importe_documentos), abs(self.statement_line_id.amount),
-            precision_rounding=rounding) == 0
+        return bool(self._bankinplay_cover_mode())
+
+    def _bankinplay_cover_mode(self):
+        """Cómo cubren los documentos el importe del banco.
+
+        - ``exact``: suman lo mismo que el banco. Los anticipos que haya son
+          retenciones que cierran la factura (§9.3).
+        - ``overpayment``: documentos + anticipos = banco. Se pagó de más y el
+          anticipo queda a cuenta del cliente/proveedor, sin conciliar, para
+          aplicarlo a otra factura.
+        - ``adjustment``: la diferencia viene en el asiento contable de
+          BankInPlay del mismo movimiento (p. ej. la regla de céntimos a la 659).
+        - ``False``: no cuadra; el movimiento espera.
+        """
+        self.ensure_one()
+        line = self.statement_line_id
+        rounding = line.currency_id.rounding or 0.01
+        gap = abs(line.amount) - abs(self.importe_documentos)
+        if float_is_zero(gap, precision_rounding=rounding):
+            return 'exact'
+        anticipos = sum(abs(d.importe) for d in self.document_ids
+                        if d.line_type == 'anticipo')
+        if anticipos and float_compare(
+                gap, anticipos, precision_rounding=rounding) == 0:
+            return 'overpayment'
+        entry = self._bankinplay_adjustment_entry()
+        if entry and float_compare(
+                gap, entry._bankinplay_adjustment_gap(line),
+                precision_rounding=rounding) == 0:
+            return 'adjustment'
+        return False
+
+    def _bankinplay_adjustment_entry(self):
+        """Asiento de BankInPlay del mismo movimiento que aún no se contabilizó."""
+        self.ensure_one()
+        return self.env['bankinplay.accounting.entry'].search([
+            ('company_id', '=', self.company_id.id),
+            ('id_movimiento', '=', self.id_movimiento),
+            ('state', 'not in', ('done', 'skipped')),
+        ], limit=1)
 
     def _create_attempt(self, result, message):
         self.env['bankinplay.conciliation.attempt'].create({
@@ -105,14 +144,48 @@ class BankinplayConciliationMovement(models.Model):
                 'superseded', 'superseded',
                 'La línea de extracto ya estaba conciliada')
             return
-        counterparts, new_aml = self._build_counterparts()
-        if not counterparts:
+        mode = self._bankinplay_cover_mode()
+        if not mode:
+            self._set_state('waiting', 'waiting',
+                            'Los documentos no cubren el importe del banco')
+            return
+        counterparts, new_aml = self._build_counterparts(mode)
+        if not counterparts and mode != 'overpayment':
             self._mark_error('Sin documentos válidos para conciliar')
             return
+        entry = self.env['bankinplay.accounting.entry']
+        if mode == 'adjustment':
+            entry = self._bankinplay_adjustment_entry()
+            entry.statement_line_id = statement_line.id
+            new_aml += entry._build_apuntes(adjustment_only=True)[0]
+        self._bankinplay_check_balance(statement_line, counterparts, new_aml)
         statement_line._bankinplay_apply_reconciliation(counterparts, new_aml)
-        self._mark_done()
+        if entry:
+            entry._set_state('superseded', 'superseded', _(
+                'Ajuste contabilizado con la conciliación de terceros'))
+        self._mark_done(self._bankinplay_done_message(mode, new_aml))
 
-    def _build_counterparts(self):
+    def _bankinplay_check_balance(self, statement_line, counterparts, new_aml):
+        """Para con un motivo claro si el asiento no cuadra con el banco."""
+        rounding = statement_line.currency_id.rounding or 0.01
+        diff = statement_line.amount + sum(
+            v.get('debit', 0.0) - v.get('credit', 0.0)
+            for v in list(counterparts) + list(new_aml))
+        if not float_is_zero(diff, precision_rounding=rounding):
+            raise UserError(_(
+                "La conciliación del movimiento %(mov)s no cuadra con el banco: "
+                "faltan %(diff).2f.") % {'mov': self.id_movimiento, 'diff': diff})
+
+    def _bankinplay_done_message(self, mode, new_aml):
+        if mode == 'overpayment':
+            return _('Pagado de más: %.2f queda a cuenta del tercero') % sum(
+                abs(d.importe) for d in self.document_ids
+                if d.line_type == 'anticipo')
+        if mode == 'adjustment':
+            return _('Con el ajuste del asiento de BankInPlay')
+        return ''
+
+    def _build_counterparts(self, mode='exact'):
         """Contrapartidas 430/400 (conciliadas) + línea de anticipo (write-off).
 
         El signo se toma del **lado real del apunte de la factura** (move_line.debit):
@@ -140,9 +213,11 @@ class BankinplayConciliationMovement(models.Model):
                 })
                 continue
             doc.move_line_id = move_line.id
-            # anticipos ligados por conciliacion_id (retención que cierra factura)
+            # anticipos ligados por conciliacion_id (retención que cierra
+            # factura). En un sobrepago no: van a cuenta del tercero (abajo).
             ant = anticipos.filtered(
-                lambda a: a.conciliacion_id and a.conciliacion_id == doc.conciliacion_id)
+                lambda a: mode != 'overpayment' and a.conciliacion_id
+                and a.conciliacion_id == doc.conciliacion_id)
             ant_total = sum(abs(a.importe) for a in ant)
             if ant_total and not anticipo_account:
                 raise UserError(_(
@@ -171,7 +246,53 @@ class BankinplayConciliationMovement(models.Model):
                     'account_id': anticipo_account.id,
                 })
                 ant.write({'state': 'done'})
+        if mode == 'overpayment':
+            new_aml += self._build_overpayment(anticipos, documentos)
         return counterparts, new_aml
+
+    def _build_overpayment(self, anticipos, documentos):
+        """El sobrepago queda en la cuenta del cliente/proveedor sin conciliar.
+
+        Así Odoo lo ofrece como saldo a favor en sus otras facturas. Va al lado
+        contrario del banco: cobro de más -> Haber de la 430; pago de más ->
+        Debe de la 400.
+        """
+        is_cobro = self.statement_line_id.amount > 0
+        new_aml = []
+        for ant in anticipos:
+            partner, account = self._bankinplay_overpayment_target(
+                ant, documentos, is_cobro)
+            amount = abs(ant.importe)
+            new_aml.append({
+                'name': _('A cuenta %s') % (self.descripcion or self.id_movimiento),
+                'debit': 0.0 if is_cobro else amount,
+                'credit': amount if is_cobro else 0.0,
+                'account_id': account.id,
+                'partner_id': partner.id,
+            })
+            ant.state = 'done'
+        return new_aml
+
+    def _bankinplay_overpayment_target(self, ant, documentos, is_cobro):
+        """Tercero y cuenta del sobrepago: los de su factura, si va ligado a una."""
+        doc = documentos.filtered(
+            lambda d: d.move_line_id and d.conciliacion_id == ant.conciliacion_id)[:1] \
+            or documentos.filtered('move_line_id')[:1]
+        if doc and doc.move_line_id.partner_id:
+            return doc.move_line_id.partner_id, doc.move_line_id.account_id
+        partner = self.env['res.partner']
+        code = (ant.codigo_erp_tercero or '').strip()
+        if code.isdigit():
+            partner = partner.browse(int(code)).exists()
+        partner = partner or self.statement_line_id.partner_id
+        if not partner:
+            raise UserError(_(
+                "El anticipo del movimiento %s no trae tercero: no se sabe a "
+                "cuenta de quién dejarlo.") % self.id_movimiento)
+        partner = partner.with_company(self.company_id)
+        account = partner.property_account_receivable_id if is_cobro \
+            else partner.property_account_payable_id
+        return partner, account
 
     # ------------------------------------------------------------------
     # Upsert desde el callback (§Fase 2)

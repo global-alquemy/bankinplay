@@ -11,6 +11,7 @@ from datetime import timedelta
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
+from odoo.tools import float_is_zero
 
 _logger = logging.getLogger(__name__)
 
@@ -70,6 +71,75 @@ class BankinplayAccountingEntry(models.Model):
                 return True
         return False
 
+    # ------------------------------------------------------------------
+    # Asientos de ajuste: BankInPlay manda solo la diferencia del movimiento
+    # (p. ej. 572 Haber 0,01 / 659 Debe 0,01) y la conciliación de terceros
+    # pone el resto. Solos no cuadran con la línea de extracto.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _bankinplay_line_balance(line):
+        return line.importe if line.debe_haber == 'D' else -line.importe
+
+    def _bankinplay_bank_codes(self, statement_line):
+        """Códigos de banco del movimiento, como en ``_build_apuntes``."""
+        liquidity, _susp, _other = statement_line._seek_for_lines()
+        accounts = liquidity.account_id | statement_line.journal_id.default_account_id
+        return set(filter(None, accounts.with_company(self.company_id).mapped('code')))
+
+    def _bankinplay_covers_line(self, statement_line):
+        """True si el asiento trae el movimiento entero (se contabiliza solo).
+
+        Su apunte de banco es el importe del extracto: en la cuenta del diario
+        o, si no viene en ella (histórico de póliza), en otra por importe y lado.
+        """
+        self.ensure_one()
+        rounding = statement_line.currency_id.rounding or 0.01
+        amount = abs(statement_line.amount)
+        side = 'H' if statement_line.amount < 0 else 'D'
+        bank_codes = self._bankinplay_bank_codes(statement_line)
+        by_code = self.line_ids.filtered(lambda l: l.cuenta_contable in bank_codes)
+        return any(
+            line.debe_haber == side
+            and float_is_zero(line.importe - amount, precision_rounding=rounding)
+            for line in (by_code or self.line_ids))
+
+    def _bankinplay_adjustment_lines(self, statement_line):
+        """Apuntes de ajuste: ni de banco ni de cliente/proveedor."""
+        self.ensure_one()
+        bank_codes = self._bankinplay_bank_codes(statement_line)
+        lines = self.env['bankinplay.accounting.entry.line']
+        for line in self.line_ids:
+            if line.cuenta_contable in bank_codes:
+                continue
+            account = self._bankinplay_account_by_code(line.cuenta_contable)
+            if account and account.account_type in ('asset_cash', 'liability_credit_card') + RECEIVABLE_PAYABLE:
+                continue
+            lines |= line
+        return lines
+
+    def _bankinplay_adjustment_gap(self, statement_line):
+        """Lo que el ajuste suma al banco sobre los documentos de terceros.
+
+        En el sentido del movimiento: una pérdida de 0,01 en un cobro hace que
+        entre 0,01 menos que la factura (-0,01); en un pago, que salga 0,01 más.
+        """
+        balance = sum(self._bankinplay_line_balance(line)
+                      for line in self._bankinplay_adjustment_lines(statement_line))
+        return -balance if statement_line.amount > 0 else balance
+
+    def _bankinplay_in_grace(self):
+        self.ensure_one()
+        return bool(self.hold_until and fields.Datetime.now() < self.hold_until)
+
+    def _is_ready(self):
+        self.ensure_one()
+        if not self.statement_line_id:
+            return False
+        # Un ajuste espera a su conciliación de terceros sin gastar intentos.
+        if not self._bankinplay_covers_line(self.statement_line_id):
+            return not (self._terceros_movement() or self._bankinplay_in_grace())
+        return True
+
     def _terceros_movement(self):
         self.ensure_one()
         return self.env['bankinplay.conciliation.movement'].search([
@@ -112,6 +182,18 @@ class BankinplayAccountingEntry(models.Model):
                             'La línea de extracto ya estaba conciliada')
             return
 
+        if not self._bankinplay_covers_line(statement_line):
+            if self._terceros_movement() or self._bankinplay_in_grace():
+                self._set_state('waiting', 'waiting', _(
+                    'Solo trae la diferencia del movimiento: se contabiliza '
+                    'con su conciliación de terceros'))
+                return
+            self._mark_error(_(
+                'El asiento solo trae la diferencia del movimiento, no el '
+                'importe entero, y no ha llegado la conciliación de terceros '
+                'que lo completa.'))
+            return
+
         new_aml, replace_bank_line = self._build_apuntes()
         if not new_aml:
             self._mark_error('Sin apuntes válidos para contabilizar')
@@ -123,7 +205,7 @@ class BankinplayAccountingEntry(models.Model):
         self._mark_done(
             _('Contabilizado en genérico por falta de documentos') if fallback else '')
 
-    def _build_apuntes(self):
+    def _build_apuntes(self, adjustment_only=False):
         """Construye los apuntes (new_aml) y decide cómo tratar la pata de banco.
         Devuelve ``(new_aml, replace_bank_line)``.
 
@@ -216,6 +298,10 @@ class BankinplayAccountingEntry(models.Model):
                 raise UserError(_(
                     "Cuenta contable %s no encontrada para el movimiento %s")
                     % (line.cuenta_contable, self.id_movimiento))
+            # Con adjustment_only, solo los de ajuste (sin banco ni
+            # cliente/proveedor) para sumarlos a la conciliación de terceros.
+            if adjustment_only and account.account_type in ('asset_cash', 'liability_credit_card') + RECEIVABLE_PAYABLE:
+                continue
             analytic = line._resolve_analytic()
             debit = line.importe if line.debe_haber == 'D' else 0.0
             credit = line.importe if line.debe_haber == 'H' else 0.0
