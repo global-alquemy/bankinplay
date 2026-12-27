@@ -293,13 +293,17 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
     def _create_or_update_statement(
         self, data, statement_date_since, statement_date_until
     ):
-        """BankInPlay (Odoo 15): sin extractos vacíos y publicados al acabar el día.
+        """BankInPlay (Odoo 15): sin extractos vacíos ni repetidos, publicados al acabar.
 
         OCA 15 crea el extracto del periodo antes de filtrar las líneas: la
         respuesta de un bloque de días dejaba un extracto vacío en cada día sin
         movimientos, y una respuesta repetida, uno vacío en cada día ya
         importado (el de ese día ya publicado no lo encuentra). Solo se llama a
         OCA si hay líneas nuevas en el periodo.
+
+        OCA solo añade líneas a un extracto en "Nuevo": si el del periodo ya se
+        había publicado (para conciliar a mitad de mes), creaba otro con el
+        mismo nombre. Ahora las líneas nuevas van al publicado.
 
         OCA deja el extracto en "Nuevo" con los asientos en borrador y la
         conciliación solo trabaja con extractos en "Procesando". Como hace la
@@ -313,13 +317,63 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         lines_data = lines_data or []
         statement_values = statement_values or {}
         # El filtro modifica las líneas: cada pasada con sus copias.
-        if self.allow_empty_statements or self._get_statement_filtered_lines(
-                [dict(line) for line in lines_data], dict(statement_values),
-                statement_date_since, statement_date_until):
+        has_lines = bool(self._get_statement_filtered_lines(
+            [dict(line) for line in lines_data], dict(statement_values),
+            statement_date_since, statement_date_until))
+        if has_lines and self._bankinplay_add_to_posted_statement(
+                lines_data, statement_values, statement_date_since, statement_date_until):
+            pass
+        elif self.allow_empty_statements or has_lines:
             super()._create_or_update_statement(
                 ([dict(line) for line in lines_data], dict(statement_values)),
                 statement_date_since, statement_date_until)
         self._bankinplay_post_statements(statement_date_since, statement_date_until)
+
+    def _bankinplay_add_to_posted_statement(
+            self, lines_data, statement_values, date_since, date_until):
+        """Añade las líneas nuevas al extracto ya publicado del periodo.
+
+        Solo si el periodo no tiene uno en "Nuevo" (ahí las añade OCA). Odoo 15
+        no deja crear líneas en un extracto publicado salvo sin comprobar el
+        asiento (``check_move_validity``); se publican sus asientos a
+        continuación, como los del resto del extracto. Un extracto validado
+        vuelve a "Procesando": le faltaban movimientos. Devuelve True si las
+        ha añadido.
+        """
+        self.ensure_one()
+        Statement = self.env["account.bank.statement"]
+        domain = [
+            ("journal_id", "=", self.journal_id.id),
+            ("date", "=", self._get_statement_date(date_since, date_until)),
+        ]
+        if Statement.search_count(domain + [("state", "=", "open")]):
+            return False
+        statement = Statement.search(
+            domain + [("state", "in", ("posted", "confirm"))], order="id", limit=1)
+        if not statement:
+            return False
+        lines = self._get_statement_filtered_lines(
+            [dict(line) for line in lines_data], dict(statement_values),
+            date_since, date_until)
+        if not lines:
+            return True
+        if statement.state == "confirm":
+            statement.button_reprocess()
+        sequence = max(statement.line_ids.mapped("sequence") or [0])
+        vals_list = []
+        for line in lines:
+            sequence += 1
+            vals_list.append(dict(line, statement_id=statement.id, sequence=sequence))
+        new_lines = self.env["account.bank.statement.line"].with_context(
+            check_move_validity=False).create(vals_list)
+        moves = self.env["account.move"].browse(new_lines.move_id.ids)
+        moves.filtered(lambda move: move.state == "draft")._post(soft=False)
+        # Mismo descuadre que tuviera: el saldo final sube con lo añadido.
+        statement.balance_end_real += sum(new_lines.mapped("amount"))
+        statement.message_post(body=_(
+            "BankInPlay: %d movement(s) added to this statement, which was "
+            "already posted.") % len(new_lines))
+        return True
 
     def _bankinplay_post_statements(self, date_since, date_until):
         """Publica los extractos importados en "Nuevo" de un periodo terminado."""

@@ -13,6 +13,7 @@ import logging
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 from odoo.tools import float_compare, float_is_zero
+from odoo.tools.misc import formatLang
 
 _logger = logging.getLogger(__name__)
 
@@ -63,7 +64,9 @@ class BankinplayConciliationMovement(models.Model):
         self.ensure_one()
         if not self.statement_line_id:
             return False
-        return bool(self._bankinplay_cover_mode())
+        # Si el ajuste de BankInPlay no cuadra, a procesar: dará un error que
+        # explica el descuadre en vez de quedarse esperando sin decir nada.
+        return bool(self._bankinplay_cover_mode() or self._bankinplay_mismatch_message())
 
     def _bankinplay_cover_mode(self):
         """Cómo cubren los documentos el importe del banco.
@@ -89,11 +92,94 @@ class BankinplayConciliationMovement(models.Model):
                 gap, anticipos, precision_rounding=rounding) == 0:
             return 'overpayment'
         entry = self._bankinplay_adjustment_entry()
-        if entry and float_compare(
-                gap, entry._bankinplay_adjustment_gap(line),
-                precision_rounding=rounding) == 0:
+        if entry and entry._bankinplay_adjustment_closing(line, gap) is not None:
             return 'adjustment'
         return False
+
+    def _bankinplay_gap(self):
+        """Banco menos documentos, en valor absoluto (>0: el banco es mayor)."""
+        self.ensure_one()
+        return abs(self.statement_line_id.amount) - abs(self.importe_documentos)
+
+    def _bankinplay_fmt(self, amount):
+        return formatLang(self.env, amount, currency_obj=self.currency_id)
+
+    def _bankinplay_mismatch_message(self):
+        """Motivo por el que el asiento de ajuste de BankInPlay no cuadra.
+
+        Solo si hay asiento de ajuste del movimiento y, aun así, documentos +
+        ajuste no dan el importe del banco. Sin asiento se sigue esperando.
+        """
+        self.ensure_one()
+        line = self.statement_line_id
+        entry = self._bankinplay_adjustment_entry()
+        if not line or not entry or self._bankinplay_cover_mode():
+            return False
+        rounding = line.currency_id.rounding or 0.01
+        is_cobro = line.amount > 0
+        gap = self._bankinplay_gap()
+        # Debe - Haber que tendría que llevar el ajuste (>0 gasto, <0 ingreso).
+        need = -gap if is_cobro else gap
+        have = entry._bankinplay_adjustment_balance(line)
+        if float_is_zero(have, precision_rounding=rounding) and \
+                not entry._bankinplay_covers_line(line):
+            # Asiento solo con la diferencia: su cuenta puede ser a cobrar/pagar.
+            have = entry._bankinplay_adjustment_balance(line, with_terms=True)
+
+        def side(balance):
+            if float_is_zero(balance, precision_rounding=rounding):
+                return _('nada')
+            return _('%s al Debe (gasto)') % self._bankinplay_fmt(abs(balance)) if balance > 0 \
+                else _('%s al Haber (ingreso)') % self._bankinplay_fmt(abs(balance))
+
+        message = _(
+            "No cuadra con el banco: el movimiento es de %(bank)s y los documentos "
+            "suman %(docs)s, así que el ajuste tendría que llevar %(need)s. El "
+            "asiento de BankInPlay «%(desc)s» lleva %(have)s.") % {
+                'bank': self._bankinplay_fmt(abs(line.amount)),
+                'docs': self._bankinplay_fmt(abs(self.importe_documentos)),
+                'need': side(need), 'have': side(have),
+                'desc': entry.descripcion or entry.id_movimiento}
+        if not float_is_zero(have, precision_rounding=rounding) and \
+                float_compare(have, -need, precision_rounding=rounding) == 0:
+            message += ' ' + _(
+                "Va en sentido contrario: en BankInPlay se ha aplicado a este "
+                "movimiento una regla de ingreso donde hay un gasto, o al revés. "
+                "Cambia la regla en BankInPlay o concilia la línea a mano.")
+        elif float_is_zero(have, precision_rounding=rounding) and \
+                entry._bankinplay_covers_line(line):
+            message += ' ' + _(
+                "Ese asiento trae el movimiento entero sin ningún apunte para la "
+                "diferencia: revisa en BankInPlay los importes conciliados de los "
+                "documentos.")
+        elif float_is_zero(have, precision_rounding=rounding):
+            message += ' ' + _(
+                "Quitando la cuenta de banco del diario (%(bank)s), sus apuntes "
+                "(%(lines)s) no dejan ninguna diferencia. Si BankInPlay usa otra cuenta "
+                "de banco para esta cuenta bancaria, tiene que ser la misma que la del "
+                "diario en Odoo.") % {
+                    'lines': ', '.join('%s %s %s' % (l.cuenta_contable, l.debe_haber,
+                                                     self._bankinplay_fmt(l.importe))
+                                       for l in entry.line_ids),
+                    'bank': line.journal_id.default_account_id.code or '-'}
+        else:
+            message += ' ' + _("Revisa en BankInPlay los documentos o la regla aplicada.")
+        return message
+
+    def _bankinplay_waiting_reason(self):
+        self.ensure_one()
+        reason = super()._bankinplay_waiting_reason()
+        if reason or self._bankinplay_cover_mode():
+            return reason
+        if not self.document_ids.filtered(lambda d: d.line_type == 'documento'):
+            return _('Sin documentos de terceros.')
+        gap = self._bankinplay_gap()
+        return _(
+            "Los documentos suman %(docs)s y el movimiento es de %(bank)s (diferencia "
+            "%(gap)s): espera al asiento de ajuste de BankInPlay del mismo movimiento.") % {
+                'docs': self._bankinplay_fmt(abs(self.importe_documentos)),
+                'bank': self._bankinplay_fmt(abs(self.statement_line_id.amount)),
+                'gap': self._bankinplay_fmt(abs(gap))}
 
     def _bankinplay_adjustment_entry(self):
         """Asiento de BankInPlay del mismo movimiento que aún no se contabilizó."""
@@ -145,8 +231,11 @@ class BankinplayConciliationMovement(models.Model):
             return
         mode = self._bankinplay_cover_mode()
         if not mode:
-            self._set_state('waiting', 'waiting',
-                            'Los documentos no cubren el importe del banco')
+            mismatch = self._bankinplay_mismatch_message()
+            if mismatch:
+                self._mark_error(mismatch)
+            else:
+                self._set_state('waiting', 'waiting', self._bankinplay_waiting_reason())
             return
         counterparts, new_aml = self._build_counterparts(mode)
         if not counterparts and mode != 'overpayment':
@@ -156,10 +245,15 @@ class BankinplayConciliationMovement(models.Model):
         if mode == 'adjustment':
             entry = self._bankinplay_adjustment_entry()
             entry.statement_line_id = statement_line.id
-            new_aml += entry._build_apuntes(adjustment_only=True)
+            with_terms = entry._bankinplay_adjustment_closing(
+                statement_line, self._bankinplay_gap())
+            new_aml += entry._build_apuntes(adjustment_only=True, with_terms=with_terms)
         self._bankinplay_check_balance(statement_line, counterparts, new_aml)
         statement_line.process_reconciliation(counterparts, [], new_aml)
         if entry:
+            # Banco y cliente/proveedor también quedan contabilizados: los
+            # ponen la línea del extracto y los documentos.
+            entry.line_ids.write({'state': 'done'})
             entry._set_state('superseded', 'superseded', _(
                 'Ajuste contabilizado con la conciliación de terceros'))
         self._mark_done(self._bankinplay_done_message(mode, new_aml))

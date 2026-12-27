@@ -607,5 +607,15 @@ msgstr "N/D"
 #. module: account_statement_import_online_bankinplay
 #: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
 #, python-format
+msgid ""
+"BankInPlay: %d movement(s) added to this statement, which was already "
+"posted."
+msgstr ""
+"BankInPlay: %d movimiento(s) añadido(s) a este extracto, que ya estaba "
+"publicado."
+
+#. module: account_statement_import_online_bankinplay
+#: code:addons/account_statement_import_online_bankinplay/models/online_bank_statement_provider_bankinplay.py:0
+#, python-format
 msgid "BankInPlay: the statement could not be posted automatically: %s"
 msgstr "BankInPlay: no se ha podido publicar el extracto automáticamente: %s"
