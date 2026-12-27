@@ -303,7 +303,8 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
 
         OCA solo añade líneas a un extracto en "Nuevo": si el del periodo ya se
         había publicado (para conciliar a mitad de mes), creaba otro con el
-        mismo nombre. Ahora las líneas nuevas van al publicado.
+        mismo nombre. Ahora las líneas nuevas van al publicado (no a uno ya
+        validado).
 
         OCA deja el extracto en "Nuevo" con los asientos en borrador y la
         conciliación solo trabaja con extractos en "Procesando". Como hace la
@@ -336,9 +337,9 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         Solo si el periodo no tiene uno en "Nuevo" (ahí las añade OCA). Odoo 15
         no deja crear líneas en un extracto publicado salvo sin comprobar el
         asiento (``check_move_validity``); se publican sus asientos a
-        continuación, como los del resto del extracto. Un extracto validado
-        vuelve a "Procesando": le faltaban movimientos. Devuelve True si las
-        ha añadido.
+        continuación, como los del resto del extracto. Un extracto validado no
+        se toca: lo nuevo va a otro en "Nuevo" para revisarlo (y unificarlo si
+        hace falta). Devuelve True si las ha añadido.
         """
         self.ensure_one()
         Statement = self.env["account.bank.statement"]
@@ -348,8 +349,7 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
         ]
         if Statement.search_count(domain + [("state", "=", "open")]):
             return False
-        statement = Statement.search(
-            domain + [("state", "in", ("posted", "confirm"))], order="id", limit=1)
+        statement = Statement.search(domain + [("state", "=", "posted")], order="id", limit=1)
         if not statement:
             return False
         lines = self._get_statement_filtered_lines(
@@ -357,8 +357,6 @@ class OnlineBankStatementProviderBankInPlay(models.Model):
             date_since, date_until)
         if not lines:
             return True
-        if statement.state == "confirm":
-            statement.button_reprocess()
         sequence = max(statement.line_ids.mapped("sequence") or [0])
         vals_list = []
         for line in lines:
