@@ -11,13 +11,15 @@ from datetime import timedelta
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
-from odoo.tools import float_is_zero
+from odoo.tools import float_compare, float_is_zero
 
 _logger = logging.getLogger(__name__)
 
 DEFAULT_GRACE_DAYS = 5
 # Tipos de cuenta de cliente/proveedor (account_type)
 RECEIVABLE_PAYABLE = ('asset_receivable', 'liability_payable')
+# Tipos de cuenta de banco/caja (antes internal_type 'liquidity')
+LIQUIDITY = ('asset_cash', 'liability_credit_card')
 
 
 class BankinplayAccountingEntry(models.Model):
@@ -106,32 +108,62 @@ class BankinplayAccountingEntry(models.Model):
             and float_is_zero(line.importe - amount, precision_rounding=rounding)
             for line in (by_code or self.line_ids))
 
-    def _bankinplay_adjustment_lines(self, statement_line):
-        """Apuntes de ajuste: ni de banco ni de cliente/proveedor."""
+    def _bankinplay_account(self, code):
+        return self.env['account.account'].search([
+            ('code', '=', code),
+            ('company_id', '=', self.company_id.id),
+        ], limit=1)
+
+    def _bankinplay_adjustment_lines(self, statement_line, with_terms=False):
+        """Apuntes de ajuste: los que no son de banco.
+
+        Sin ``with_terms`` tampoco los de cliente/proveedor: en un asiento
+        completo (banco + 430 + diferencia) la 430 ya la ponen los documentos
+        de terceros. Con ``with_terms`` sí: la cuenta del ajuste puede ser de
+        tipo a cobrar/pagar (p. ej. una cuenta puente para cerrarla a mano).
+        """
         self.ensure_one()
         bank_codes = self._bankinplay_bank_codes(statement_line)
+        skip_types = LIQUIDITY if with_terms else LIQUIDITY + RECEIVABLE_PAYABLE
         lines = self.env['bankinplay.accounting.entry.line']
         for line in self.line_ids:
             if line.cuenta_contable in bank_codes:
                 continue
-            account = self.env['account.account'].search([
-                ('code', '=', line.cuenta_contable),
-                ('company_id', '=', self.company_id.id),
-            ], limit=1)
-            if account and account.account_type in ('asset_cash', 'liability_credit_card') + RECEIVABLE_PAYABLE:
+            account = self._bankinplay_account(line.cuenta_contable)
+            if account and account.account_type in skip_types:
                 continue
             lines |= line
         return lines
 
-    def _bankinplay_adjustment_gap(self, statement_line):
+    def _bankinplay_adjustment_balance(self, statement_line, with_terms=False):
+        """Debe - Haber de los apuntes de ajuste (>0 gasto, <0 ingreso)."""
+        return sum(self._bankinplay_line_balance(line) for line in
+                   self._bankinplay_adjustment_lines(statement_line, with_terms))
+
+    def _bankinplay_adjustment_gap(self, statement_line, with_terms=False):
         """Lo que el ajuste suma al banco sobre los documentos de terceros.
 
         En el sentido del movimiento: una pérdida de 0,01 en un cobro hace que
         entre 0,01 menos que la factura (-0,01); en un pago, que salga 0,01 más.
         """
-        balance = sum(self._bankinplay_line_balance(line)
-                      for line in self._bankinplay_adjustment_lines(statement_line))
+        balance = self._bankinplay_adjustment_balance(statement_line, with_terms)
         return -balance if statement_line.amount > 0 else balance
+
+    def _bankinplay_adjustment_closing(self, statement_line, gap):
+        """Con qué apuntes cierra el ajuste la diferencia ``gap``.
+
+        Devuelve ``False`` (sin los de cliente/proveedor), ``True`` (con ellos)
+        o ``None`` si no la cierra de ninguna forma.
+        """
+        self.ensure_one()
+        rounding = statement_line.currency_id.rounding or 0.01
+        for with_terms in (False, True):
+            lines = self._bankinplay_adjustment_lines(statement_line, with_terms)
+            if lines and float_compare(
+                    gap, self._bankinplay_adjustment_gap(statement_line, with_terms),
+                    precision_rounding=rounding) == 0:
+                return with_terms
+        return None
 
     def _bankinplay_in_grace(self):
         self.ensure_one()
@@ -145,6 +177,21 @@ class BankinplayAccountingEntry(models.Model):
         if not self._bankinplay_covers_line(self.statement_line_id):
             return not (self._terceros_movement() or self._bankinplay_in_grace())
         return True
+
+    def _bankinplay_waiting_reason(self):
+        self.ensure_one()
+        reason = super()._bankinplay_waiting_reason()
+        if reason:
+            return reason
+        if not self._bankinplay_covers_line(self.statement_line_id):
+            if self._terceros_movement():
+                return _('Solo trae la diferencia del movimiento: se contabiliza '
+                         'con su conciliación de terceros.')
+            until = self.hold_until and fields.Datetime.context_timestamp(
+                self, self.hold_until).strftime('%d/%m/%Y %H:%M')
+            return _('Solo trae la diferencia del movimiento: espera a la '
+                     'conciliación de terceros hasta %s.') % (until or '-')
+        return False
 
     def _terceros_movement(self):
         self.ensure_one()
@@ -211,7 +258,7 @@ class BankinplayAccountingEntry(models.Model):
         self._mark_done(
             _('Contabilizado en genérico por falta de documentos') if fallback else '')
 
-    def _build_apuntes(self, adjustment_only=False):
+    def _build_apuntes(self, adjustment_only=False, with_terms=False):
         """Construye los apuntes (new_aml) y decide cómo tratar la pata de banco.
         Devuelve ``(new_aml, replace_bank_line)``.
 
@@ -295,6 +342,11 @@ class BankinplayAccountingEntry(models.Model):
                 replace_bank_line = True
                 lines_to_post = [bank_line] + resto
 
+        skip_types = LIQUIDITY if with_terms else LIQUIDITY + RECEIVABLE_PAYABLE
+        # La pata de banco que no se contabiliza la pone la propia línea del
+        # extracto: queda contabilizada con ella.
+        if bank_line is not None and bank_line not in lines_to_post:
+            bank_line.state = 'done'
         new_aml = []
         for line in lines_to_post:
             account = AA.search([
@@ -309,9 +361,11 @@ class BankinplayAccountingEntry(models.Model):
                 raise UserError(_(
                     "Cuenta contable %s no encontrada para el movimiento %s")
                     % (line.cuenta_contable, self.id_movimiento))
-            # Con adjustment_only, solo los de ajuste (sin banco ni
-            # cliente/proveedor) para sumarlos a la conciliación de terceros.
-            if adjustment_only and account.account_type in ('asset_cash', 'liability_credit_card') + RECEIVABLE_PAYABLE:
+            # Con adjustment_only, solo los de ajuste para sumarlos a la
+            # conciliación de terceros: los de cliente/proveedor ya los ponen
+            # los documentos (salvo with_terms, ver _bankinplay_adjustment_lines).
+            if adjustment_only and account.account_type in skip_types:
+                line.state = 'done'
                 continue
             analytic = line._resolve_analytic()
             debit = line.importe if line.debe_haber == 'D' else 0.0
