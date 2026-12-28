@@ -7,6 +7,7 @@ procesa de forma idempotente, con estado, reintentos e histórico.
 Ver SPEC_inbox_bankinplay.md.
 """
 import logging
+import re
 from datetime import timedelta
 
 from odoo import _, api, fields, models
@@ -50,6 +51,7 @@ class BankinplayInboxMixin(models.AbstractModel):
     attempts = fields.Integer(string='Nº de intentos', default=0, copy=False)
     last_attempt = fields.Datetime(string='Último intento', copy=False)
     last_error = fields.Text(string='Último error', copy=False)
+    waiting_reason = fields.Char(string='Motivo de la espera', copy=False)
     log_id = fields.Many2one(
         'bankinplay.log', string='Log origen', ondelete='set null')
 
@@ -76,6 +78,16 @@ class BankinplayInboxMixin(models.AbstractModel):
         equivocada. Si hay varias, desempata por la cuenta bancaria del payload
         (como el handler antiguo); si sigue habiendo duda, no vincula ninguna.
         """
+        lines = self._bankinplay_candidate_lines()
+        return lines if len(lines) == 1 else lines.browse()
+
+    @staticmethod
+    def _bankinplay_sanitize_account(number):
+        """Como OCA al montar el unique_import_id: sin espacios ni símbolos."""
+        return re.sub(r'\W+', '', number or '').upper()
+
+    def _bankinplay_candidate_lines(self):
+        """Líneas de extracto que pueden ser este movimiento (0, 1 o varias)."""
         self.ensure_one()
         StLine = self.env['account.bank.statement.line']
         id_mov = (self.id_movimiento or '').strip()
@@ -86,9 +98,38 @@ class BankinplayInboxMixin(models.AbstractModel):
             ('unique_import_id', '=like', '%-' + id_mov),
         ])
         if len(lines) > 1 and self.cuenta_bancaria:
+            prefix = self._bankinplay_sanitize_account(self.cuenta_bancaria) + '-'
             lines = lines.filtered(
-                lambda line: line.unique_import_id.startswith(self.cuenta_bancaria + '-'))
-        return lines if len(lines) == 1 else StLine
+                lambda line: line.unique_import_id.upper().startswith(prefix))
+        if len(lines) > 1:
+            # Los diarios sin cuenta bancaria recibieron en noviembre los
+            # movimientos de todas las cuentas: su copia no lleva IBAN delante
+            # (``<diario>-<id>``) y no es la buena.
+            with_account = lines.filtered(
+                lambda line: line.unique_import_id.count('-') >= 2)
+            if with_account:
+                lines = with_account
+        return lines
+
+    def _bankinplay_line_reason(self):
+        """Por qué no hay línea de extracto vinculada."""
+        self.ensure_one()
+        lines = self._bankinplay_candidate_lines()
+        if not lines:
+            return _('No hay ninguna línea de extracto con el movimiento %s: '
+                     'falta descargar el extracto de esa cuenta y fecha.') % self.id_movimiento
+        return _('Hay %(n)d líneas de extracto con el movimiento %(mov)s '
+                 '(%(where)s) y no se sabe cuál es.') % {
+            'n': len(lines), 'mov': self.id_movimiento,
+            'where': ', '.join(lines.mapped(
+                lambda line: '%s %s' % (line.statement_id.name or '', line.journal_id.code or '')))}
+
+    def _bankinplay_waiting_reason(self):
+        """Motivo de la espera, para que se vea en la bandeja. Lo amplía cada flujo."""
+        self.ensure_one()
+        if not self.statement_line_id:
+            return self._bankinplay_line_reason()
+        return False
 
     def _is_ready(self):
         """Readiness específico del flujo. Por defecto, con línea de extracto basta."""
@@ -96,7 +137,7 @@ class BankinplayInboxMixin(models.AbstractModel):
         return bool(self.statement_line_id)
 
     def _recompute_state(self):
-        """Recalcula waiting/ready. No toca estados terminales."""
+        """Recalcula waiting/ready (y el motivo de la espera). No toca estados terminales."""
         self.ensure_one()
         if self.state not in ('waiting', 'ready'):
             return
@@ -104,7 +145,15 @@ class BankinplayInboxMixin(models.AbstractModel):
             line = self._find_statement_line()
             if line:
                 self.statement_line_id = line.id
-        self.state = 'ready' if (self.statement_line_id and self._is_ready()) else 'waiting'
+        state = 'ready' if (self.statement_line_id and self._is_ready()) else 'waiting'
+        vals = {
+            'state': state,
+            'waiting_reason': self._bankinplay_waiting_reason() if state == 'waiting' else False,
+        }
+        # El cron pasa por todos los que esperan: solo escribe si algo cambia.
+        vals = {k: v for k, v in vals.items() if (self[k] or False) != v}
+        if vals:
+            self.write(vals)
 
     # ------------------------------------------------------------------
     # Procesado por lotes (cron) (§8)
@@ -157,13 +206,16 @@ class BankinplayInboxMixin(models.AbstractModel):
     # ------------------------------------------------------------------
     def _set_state(self, state, result, message=''):
         self.ensure_one()
-        vals = {'state': state, 'last_attempt': fields.Datetime.now()}
-        if state == 'error':
+        vals = {
+            'state': state,
+            'last_attempt': fields.Datetime.now(),
+            # El error anterior ya no vale cuando cambia de estado (si no, un
+            # registro en espera seguía enseñando un error de hace días).
+            'last_error': message if state == 'error' else False,
+            'waiting_reason': message if state == 'waiting' else False,
+        }
+        if state in ('error', 'done'):
             vals['attempts'] = self.attempts + 1
-            vals['last_error'] = message
-        elif state == 'done':
-            vals['attempts'] = self.attempts + 1
-            vals['last_error'] = False
         self.write(vals)
         self._create_attempt(result, message)
 
