@@ -19,6 +19,7 @@
                 <field name="statement_line_id" optional="hide"/>
                 <field name="importe_movimiento" optional="show"/>
                 <field name="importe_documentos" optional="show"/>
+                <field name="waiting_reason" optional="show"/>
                 <field name="attempts" optional="show"/>
                 <field name="last_attempt" optional="hide"/>
                 <field name="state"/>
@@ -61,8 +62,14 @@
                         </group>
                     </group>
                     <field name="descripcion"/>
-                    <field name="last_error" readonly="1"
-                           attrs="{'invisible': [('last_error', '=', False)]}"/>
+                    <div class="alert alert-info mb-2" role="status"
+                         attrs="{'invisible': ['|', ('state', '!=', 'waiting'), ('waiting_reason', '=', False)]}">
+                        <field name="waiting_reason" readonly="1"/>
+                    </div>
+                    <div class="alert alert-danger mb-2" role="alert"
+                         attrs="{'invisible': [('last_error', '=', False)]}">
+                        <field name="last_error" readonly="1"/>
+                    </div>
                     <notebook>
                         <page string="Documentos / anticipos">
                             <field name="document_ids">
@@ -147,6 +154,7 @@
                 <field name="descripcion" optional="show"/>
                 <field name="statement_line_id" optional="hide"/>
                 <field name="hold_until" optional="hide"/>
+                <field name="waiting_reason" optional="show"/>
                 <field name="attempts" optional="show"/>
                 <field name="state"/>
             </tree>
@@ -188,8 +196,14 @@
                         </group>
                     </group>
                     <field name="descripcion"/>
-                    <field name="last_error" readonly="1"
-                           attrs="{'invisible': [('last_error', '=', False)]}"/>
+                    <div class="alert alert-info mb-2" role="status"
+                         attrs="{'invisible': ['|', ('state', '!=', 'waiting'), ('waiting_reason', '=', False)]}">
+                        <field name="waiting_reason" readonly="1"/>
+                    </div>
+                    <div class="alert alert-danger mb-2" role="alert"
+                         attrs="{'invisible': [('last_error', '=', False)]}">
+                        <field name="last_error" readonly="1"/>
+                    </div>
                     <notebook>
                         <page string="Apuntes">
                             <field name="line_ids">
