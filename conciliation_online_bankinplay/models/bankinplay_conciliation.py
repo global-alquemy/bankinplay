@@ -321,8 +321,9 @@ class BankinplayConciliationMovement(models.Model):
                     or move_line.account_id.user_type_id not in (payable, receivable)):
                 doc.write({
                     'state': 'invalid',
-                    'error_message': _('Apunte %s no válido (inexistente, no '
-                                       'contabilizado o cuenta no de cliente/proveedor)')
+                    'error_message': _('Apunte %s no válido (inexistente, de otra '
+                                       'compañía, no contabilizado o cuenta no de '
+                                       'cliente/proveedor)')
                     % (doc.id_documento_erp or ''),
                 })
                 continue
@@ -605,8 +606,11 @@ class BankinplayConciliationDocument(models.Model):
         self.ensure_one()
         if not self.id_documento_erp or not self.id_documento_erp.isdigit():
             return self.env['account.move.line']
-        move_line = self.env['account.move.line'].browse(int(self.id_documento_erp))
-        return move_line if move_line.exists() else self.env['account.move.line']
+        move_line = self.env['account.move.line'].browse(int(self.id_documento_erp)).exists()
+        # Solo apuntes de la compañía del movimiento: el id viene de BankInPlay.
+        if move_line.company_id != self.company_id:
+            return self.env['account.move.line']
+        return move_line
 
 
 class BankinplayConciliationAttempt(models.Model):
