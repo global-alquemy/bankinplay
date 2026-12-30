@@ -253,6 +253,7 @@ class BankinplayConciliationMovement(models.Model):
             new_aml += entry._build_apuntes(
                 adjustment_only=True, with_terms=with_terms)[0]
         self._bankinplay_check_balance(statement_line, counterparts, new_aml)
+        transit_note = self._bankinplay_transit_note(counterparts)
         statement_line._bankinplay_apply_reconciliation(counterparts, new_aml)
         if entry:
             # Banco y cliente/proveedor también quedan contabilizados: los
@@ -260,7 +261,28 @@ class BankinplayConciliationMovement(models.Model):
             entry.line_ids.write({'state': 'done'})
             entry._set_state('superseded', 'superseded', _(
                 'Ajuste contabilizado con la conciliación de terceros'))
-        self._mark_done(self._bankinplay_done_message(mode, new_aml))
+        self._mark_done('\n'.join(filter(None, [
+            self._bankinplay_done_message(mode, new_aml), transit_note])))
+
+    def _bankinplay_transit_note(self, counterparts):
+        """Mensaje con los pagos (remesas) cuya cuenta puente se ha conciliado."""
+        payments = self.env['account.payment']
+        grouped = self.env['account.move']
+        for vals in counterparts:
+            payments |= vals['move_line'].payment_id
+            move = vals['move_line'].move_id
+            if 'grouped_payment_order_id' in move._fields and move.grouped_payment_order_id:
+                grouped |= move
+        if not payments and not grouped:
+            return ''
+        names = []
+        for payment in payments:
+            order = payment.payment_order_id.name \
+                if 'payment_order_id' in payment._fields and payment.payment_order_id else ''
+            names.append('%s (%s)' % (payment.name, order) if order else payment.name)
+        for move in grouped:
+            names.append('%s (%s)' % (move.name, move.grouped_payment_order_id.name))
+        return _('Contra la cuenta puente de: %s') % ', '.join(names)
 
     def _bankinplay_check_balance(self, statement_line, counterparts, new_aml):
         """Para con un motivo claro si el asiento no cuadra con el banco."""
@@ -298,14 +320,16 @@ class BankinplayConciliationMovement(models.Model):
 
         counterparts = []
         new_aml = []
+        used = {}  # cuenta puente ya asignada en este movimiento
         for doc in documentos:
             move_line = doc._resolve_move_line()
             if (not move_line or move_line.parent_state != 'posted'
                     or move_line.account_id.account_type not in RECEIVABLE_PAYABLE):
                 doc.write({
                     'state': 'invalid',
-                    'error_message': _('Apunte %s no válido (inexistente, no '
-                                       'contabilizado o cuenta no de cliente/proveedor)')
+                    'error_message': _('Apunte %s no válido (inexistente, de otra '
+                                       'compañía, no contabilizado o cuenta no de '
+                                       'cliente/proveedor)')
                     % (doc.id_documento_erp or ''),
                 })
                 continue
@@ -326,13 +350,19 @@ class BankinplayConciliationMovement(models.Model):
             # débito/crédito negativo: factura = saldo deudor (>0) -> contrapartida
             # al Haber; rectificativa/abono = saldo acreedor (<0) -> al Debe.
             is_factura = move_line.balance > 0
-            counterparts.append({
-                'move_line': move_line,
-                # nº de factura en la contrapartida 430 (§Fase 0 C)
-                'name': move_line.move_id.name or move_line.name,
-                'debit': 0.0 if is_factura else amount,
-                'credit': amount if is_factura else 0.0,
-            })
+            for target, part in self._bankinplay_doc_targets(
+                    doc, move_line, amount, used):
+                # Contra un pago pendiente de banco el lado lo da su propia
+                # línea de la cuenta puente (mismo sentido que la factura).
+                credit = target.balance > 0 if target != move_line else is_factura
+                counterparts.append({
+                    'move_line': target,
+                    # nº de factura en la contrapartida 430 (§Fase 0 C)
+                    'name': (move_line.move_id.name or move_line.name) if target == move_line
+                    else '%s - %s' % (target.move_id.name, move_line.move_id.name),
+                    'debit': 0.0 if credit else part,
+                    'credit': part if credit else 0.0,
+                })
             doc.state = 'done'
             if ant_total:
                 # el anticipo/retención va al lado opuesto de la contrapartida
@@ -346,6 +376,88 @@ class BankinplayConciliationMovement(models.Model):
         if mode == 'overpayment':
             new_aml += self._build_overpayment(anticipos, documentos)
         return counterparts, new_aml
+
+    def _bankinplay_transit_lines(self, move_line):
+        """Líneas de cuenta puente que siguen abiertas de los pagos de la factura.
+
+        Son los pagos del mismo diario que el extracto ya conciliados con el
+        apunte de la factura (una remesa de la OCA o un pago registrado a mano
+        en ese banco): la factura está cerrada y lo que falta por conciliar con
+        el banco es la línea de la cuenta puente (cobros/pagos pendientes,
+        efectos en gestión de cobro...). Si la orden juntó sus pagos en un
+        asiento agrupado, es la línea del total de ese asiento.
+        """
+        journal = self.statement_line_id.journal_id
+        payments = self._bankinplay_matched_lines(move_line).mapped('payment_id').filtered(
+            lambda p: p.state == 'posted' and p.journal_id == journal)
+        lines = self.env['account.move.line']
+        for payment in payments:
+            liquidity = payment._seek_for_lines()[0].filtered(
+                lambda l: l.account_id.reconcile
+                and l.account_id != journal.default_account_id)
+            lines |= liquidity.filtered(lambda l: not l.reconciled)
+            for line in liquidity.filtered('reconciled'):
+                lines |= self._bankinplay_grouped_lines(line)
+        return lines.sorted(lambda l: (l.date, l.id))
+
+    def _bankinplay_grouped_lines(self, line):
+        """Línea abierta del asiento agrupado de una orden de pago.
+
+        Con account_payment_order_grouped_output, al subir una orden con varios
+        pagos se crea un asiento que concilia la cuenta puente de cada pago y
+        deja una sola línea por el total en esa misma cuenta: la que espera al
+        banco.
+        """
+        moves = self._bankinplay_matched_lines(line).mapped('move_id')
+        if 'grouped_payment_order_id' not in moves._fields:
+            return self.env['account.move.line']
+        return moves.filtered('grouped_payment_order_id').mapped('line_ids').filtered(
+            lambda l: l.account_id == line.account_id and not l.reconciled
+            and l.parent_state == 'posted' and l.balance * line.balance > 0)
+
+    def _bankinplay_doc_targets(self, doc, move_line, amount, used):
+        """Dónde se concilia el importe de un documento: ``[(apunte, importe)]``.
+
+        Primero la cuenta puente de los pagos de la factura que el banco aún
+        no ha conciliado (la remesa: la factura ya está cerrada con el pago de
+        la orden), después la propia factura. ``used`` lleva lo ya asignado a
+        cada línea puente en este movimiento, porque un pago de remesa agrupa
+        varias facturas del mismo cliente.
+        """
+        rounding = self.currency_id.rounding or 0.01
+        targets = []
+        for transit in self._bankinplay_transit_lines(move_line):
+            if float_is_zero(amount, precision_rounding=rounding):
+                break
+            available = abs(transit.amount_residual) - used.get(transit.id, 0.0)
+            if float_compare(available, 0.0, precision_rounding=rounding) <= 0:
+                continue
+            part = min(amount, available)
+            used[transit.id] = used.get(transit.id, 0.0) + part
+            targets.append((transit, part))
+            amount -= part
+        if float_is_zero(amount, precision_rounding=rounding):
+            return targets
+        if move_line.reconciled:
+            payments = self._bankinplay_matched_lines(move_line).mapped('move_id.name')
+            raise UserError(_(
+                "El documento %(doc)s ya está conciliado en Odoo%(with)s y no "
+                "queda ningún pago del diario %(journal)s pendiente de conciliar "
+                "con el banco al que llevar %(amount)s. Concilia la línea del "
+                "extracto a mano o quita el pago de la factura y reprocesa.") % {
+                'doc': doc.no_documento or move_line.move_id.name,
+                'with': _(' (con %s)') % ', '.join(payments) if payments else '',
+                'journal': self.statement_line_id.journal_id.display_name,
+                'amount': self._bankinplay_fmt(amount),
+            })
+        targets.append((move_line, amount))
+        return targets
+
+    def _bankinplay_matched_lines(self, move_line):
+        """Apuntes con los que está conciliado (total o parcialmente) el apunte."""
+        partials = move_line.matched_debit_ids | move_line.matched_credit_ids
+        return (partials.mapped('debit_move_id')
+                | partials.mapped('credit_move_id')) - move_line
 
     def _build_overpayment(self, anticipos, documentos):
         """El sobrepago queda en la cuenta del cliente/proveedor sin conciliar.
@@ -517,8 +629,11 @@ class BankinplayConciliationDocument(models.Model):
         self.ensure_one()
         if not self.id_documento_erp or not self.id_documento_erp.isdigit():
             return self.env['account.move.line']
-        move_line = self.env['account.move.line'].browse(int(self.id_documento_erp))
-        return move_line if move_line.exists() else self.env['account.move.line']
+        move_line = self.env['account.move.line'].browse(int(self.id_documento_erp)).exists()
+        # Solo apuntes de la compañía del movimiento: el id viene de BankInPlay.
+        if move_line.company_id != self.company_id:
+            return self.env['account.move.line']
+        return move_line
 
 
 class BankinplayConciliationAttempt(models.Model):
