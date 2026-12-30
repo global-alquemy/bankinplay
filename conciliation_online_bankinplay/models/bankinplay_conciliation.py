@@ -264,15 +264,21 @@ class BankinplayConciliationMovement(models.Model):
     def _bankinplay_transit_note(self, counterparts):
         """Mensaje con los pagos (remesas) cuya cuenta puente se ha conciliado."""
         payments = self.env['account.payment']
+        grouped = self.env['account.move']
         for vals in counterparts:
             payments |= vals['move_line'].payment_id
-        if not payments:
+            move = vals['move_line'].move_id
+            if 'grouped_payment_order_id' in move._fields and move.grouped_payment_order_id:
+                grouped |= move
+        if not payments and not grouped:
             return ''
         names = []
         for payment in payments:
             order = payment.payment_order_id.name \
                 if 'payment_order_id' in payment._fields and payment.payment_order_id else ''
             names.append('%s (%s)' % (payment.name, order) if order else payment.name)
+        for move in grouped:
+            names.append('%s (%s)' % (move.name, move.grouped_payment_order_id.name))
         return _('Contra la cuenta puente de: %s') % ', '.join(names)
 
     def _bankinplay_check_balance(self, statement_line, counterparts, new_aml):
@@ -379,18 +385,36 @@ class BankinplayConciliationMovement(models.Model):
         apunte de la factura (una remesa de la OCA o un pago registrado a mano
         en ese banco): la factura está cerrada y lo que falta por conciliar con
         el banco es la línea de la cuenta puente (cobros/pagos pendientes,
-        efectos en gestión de cobro...).
+        efectos en gestión de cobro...). Si la orden juntó sus pagos en un
+        asiento agrupado, es la línea del total de ese asiento.
         """
         journal = self.statement_line_id.journal_id
         payments = self._bankinplay_matched_lines(move_line).mapped('payment_id').filtered(
             lambda p: p.state == 'posted' and p.journal_id == journal)
         lines = self.env['account.move.line']
         for payment in payments:
-            liquidity = payment._seek_for_lines()[0]
-            lines |= liquidity.filtered(
-                lambda l: l.account_id.reconcile and not l.reconciled
+            liquidity = payment._seek_for_lines()[0].filtered(
+                lambda l: l.account_id.reconcile
                 and l.account_id != journal.default_account_id)
+            lines |= liquidity.filtered(lambda l: not l.reconciled)
+            for line in liquidity.filtered('reconciled'):
+                lines |= self._bankinplay_grouped_lines(line)
         return lines.sorted(lambda l: (l.date, l.id))
+
+    def _bankinplay_grouped_lines(self, line):
+        """Línea abierta del asiento agrupado de una orden de pago.
+
+        Con account_payment_order_grouped_output, al subir una orden con varios
+        pagos se crea un asiento que concilia la cuenta puente de cada pago y
+        deja una sola línea por el total en esa misma cuenta: la que espera al
+        banco.
+        """
+        moves = self._bankinplay_matched_lines(line).mapped('move_id')
+        if 'grouped_payment_order_id' not in moves._fields:
+            return self.env['account.move.line']
+        return moves.filtered('grouped_payment_order_id').mapped('line_ids').filtered(
+            lambda l: l.account_id == line.account_id and not l.reconciled
+            and l.parent_state == 'posted' and l.balance * line.balance > 0)
 
     def _bankinplay_doc_targets(self, doc, move_line, amount, used):
         """Dónde se concilia el importe de un documento: ``[(apunte, importe)]``.
